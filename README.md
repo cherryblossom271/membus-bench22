@@ -23,6 +23,7 @@ tools/
 tests/
   test_membus.py    20 条离线单测：农历、日期解析、分词、rewind 零残留、只读、截断断言
 docs/
+  HANDOVER.md    交接：现状/数据/配置/坑/下一步（下一个人先读这个）
   DESIGN.md         为什么这么设计（每个武器的动机与取舍）
   RESULTS.md        离线实测数据与成本推算（含"哪些是实测、哪些是推算"）
 ```
