@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+runs/
+_bench22_out*/
+_scratch/
+# the official release is cloned next to this repo, never vendored into it
+chat-memory-benchmark/

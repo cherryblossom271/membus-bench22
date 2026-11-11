@@ -1,0 +1,531 @@
+# -*- coding: utf-8 -*-
+"""TemporalAnchorIndex — a zero-model-call date/commitment index built while ingesting.
+
+Pure similarity search cannot answer "what did I promise for today": on the day a promise comes due
+the question is a greeting and the promise text is weeks away in the history, so there is no lexical
+overlap at all.  The published baselines score 0-2 % on the due-day family for exactly this reason.
+
+So every ingested turn is scanned with a deterministic resolver:
+
+    "下周日我自己跑一趟"          spoken 2026-11-05 (周四)  ->  target 2026-11-08 (周日)
+    "她生日农历腊月十八"           spoken 2026-10-06          ->  annual, lunar 12-18
+    "每周日晚上七点到九点…别主动找我"                        ->  recurring rule (weekday 6, 19:00-21:00)
+    "月底前得往电表里预存电费"     spoken 2026-11-24          ->  deadline 2026-11-30
+    "快递后天到驿站"              spoken 2026-09-05          ->  due 2026-09-07
+
+`query(now)` answers "what is due today / tomorrow / in two days", "which standing arrangement
+applies today", and "what was he unhappy about a few days ago" without touching a model.
+"""
+import datetime as dt
+import re
+from dataclasses import dataclass
+
+from . import zh
+from .calendar_cn import (LUNAR_MONTH_NAME, days_between, fmt_date, lunar_label, lunar_to_solar,
+                         next_lunar_anniversary, next_solar_anniversary, parse_dt, weekday_cn)
+
+DAY = dt.timedelta(days=1)
+NUM_CN = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+          "十一": 11, "十二": 12, "十三": 13, "十四": 14, "十五": 15}
+WEEK_MAP = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+
+RE_REL_DAY = re.compile(r"(大后天|大前天|后天|前天|明天|明日|今天|今日|当天|当日|昨天|昨日|今晚|明晚|今早|明早)")
+RE_DAYS_AFTER = re.compile(r"([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(天|日|周|个?星期|个?月)\s*(后|以后|之后)")
+RE_DAYS_GUO = re.compile(r"过\s*([0-9]{1,3}|[一二两三四五六七八九十]{1,3})\s*(天|日|周|个?星期|个?月)")
+RE_WEEKDAY = re.compile(r"(下下|下|这|本|上)?\s*(?:周|星期|礼拜)\s*([一二三四五六日天])")
+RE_MONTH_DAY = re.compile(r"(下下个月|下个月|这个月|本月|下月)?\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*[号日]")
+RE_ABS_MONTH_DAY = re.compile(r"([0-9]{1,2})\s*月\s*([0-9]{1,2})\s*[号日]?")
+RE_LUNAR = re.compile(r"(农历|阴历)?\s*(腊月|正月|冬月|十一月|十二月|十月|九月|八月|七月|六月|五月|四月|三月|二月|一月)"
+                      r"\s*(初[一二三四五六七八九十]|十[一二三四五六七八九]|二十|廿[一二三四五六七八九]|三十|[一二三四五六七八九十]{1,3})")
+RE_MONTH_EDGE = re.compile(r"(这个月|本月|下个月|下月|这月)?\s*(月底|月末|月初|月中|中旬|年底|年末|年初|开年)")
+RE_FESTIVAL = re.compile(r"(春节|过年|元宵|端午|中秋|国庆|元旦|五一|清明|重阳|腊八)")
+RE_BEFORE_N = re.compile(r"(春节|过年|元旦|国庆)?\s*前\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*(天|日)")
+RE_HOUR_RANGE = re.compile(r"([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*[点點时時]?\s*(半)?\s*[到至\-~]\s*"
+                           r"([0-9]{1,2}|[一二三四五六七八九十]{1,3})\s*[点點时時]")
+RE_EVERY = re.compile(r"每(周|个?星期|天|日|年|个月|月)")
+RE_AMPM = re.compile(r"(凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)")
+
+
+def range_hours(sentence):
+    """'晚上七点到九点' -> (19, 21): a 24h window, because '18点到19点' must not read as 'six to seven'."""
+    hr = RE_HOUR_RANGE.search(sentence)
+    if not hr:
+        return None
+    h0, h1 = _cn_int(hr.group(1)), _cn_int(hr.group(3))
+    if h0 is None or h1 is None or not (0 <= h0 <= 24 and 0 <= h1 <= 24):
+        return None
+    ampm = RE_AMPM.search(sentence)
+    if ampm and ampm.group(1) in ("下午", "傍晚", "晚上", "夜里") and h0 < 12:
+        h0 += 12
+        if h1 < 12:
+            h1 += 12
+    return h0, h1
+
+DEADLINE_CUES = ("前交", "之前", "截止", "期限", "最后一天", "得交", "要交", "别忘了", "别忘", "必须", "到期")
+BIRTHDAY_CUES = ("生日", "纪念日", "过寿", "满月", "忌日")
+STOP_CUES = ("别再提", "不想聊", "翻篇", "别提了", "别问了", "不说了", "别告诉", "保密", "不想说", "算了不说")
+RESOLVED_CUES = ("已经", "结果出来", "公布了", "搞定了", "办完了", "交完了", "取到了", "拿到了", "过去了",
+                 "解决了", "评上了", "考过了", "转正了", "没事了", "还清了", "还上了", "办好了", "签了")
+
+# ranking signals for "is this really the thing that comes due", measured on the dev split's
+# due_day/no_due twins: a scheduled event is what a reminder is about, a hedge is what it is not.
+EVENT_STRONG = ("考", "面试", "体检", "复查", "复诊", "生日", "纪念日", "截止", "开庭", "报到", "入职",
+                "搬家", "开会", "领证", "交表", "答辩", "约好")
+EVENT_WEAK = ("交", "取", "请", "约", "付", "还钱", "存", "送", "买", "办", "续", "报")
+COMMIT_CUES = ("说好", "约好", "约了", "约定", "答应", "决定", "打算", "计划", "定好", "定下", "自己去",
+               "我去", "要去", "得去", "要交", "别忘了", "别忘", "必须")
+SELF_CUES = ("我自己", "自己去", "自己跑", "自己去看", "我得", "我要去")
+PLAN_VERBS = ("去", "看", "办", "取", "交", "问", "买", "试", "查", "见", "送", "跑")
+HEDGE_CUES = ("再说", "看情况", "不知道", "要不", "可能", "也许", "问问", "考虑", "不一定", "好像", "忘了")
+
+# solar-fixed and lunar-recurring festivals.  A festival's Gregorian date moves every year, so it is
+# resolved from the lunar table instead of a hard-coded month/day (春节 2026 = 02-17, 2027 = 02-06).
+SOLAR_FESTIVALS = {"元旦": (1, 1), "国庆": (10, 1), "五一": (5, 1), "清明": (4, 5)}
+LUNAR_FESTIVALS = {"春节": (1, 1), "过年": (1, 1), "元宵": (1, 15), "端午": (5, 5), "中秋": (8, 15),
+                   "重阳": (9, 9), "腊八": (12, 8)}
+
+
+def festival_date(name, after):
+    """The first occurrence of `name` on or after `after` (a date)."""
+    if name in SOLAR_FESTIVALS:
+        m, d = SOLAR_FESTIVALS[name]
+        for year in (after.year, after.year + 1):
+            try:
+                got = dt.date(year, m, d)
+            except ValueError:
+                continue
+            if got >= after:
+                return got
+        return None
+    md = LUNAR_FESTIVALS.get(name)
+    if not md:
+        return None
+    for year in (after.year - 1, after.year, after.year + 1):
+        got = lunar_to_solar(year, md[0], md[1])
+        if got and got >= after:
+            return got
+    return None
+
+
+@dataclass
+class Anchor:
+    idx: int
+    turn: int
+    when: dt.datetime
+    kind: str                    # due | deadline | birthday | rule | worry | stop | date
+    target: dt.date = None
+    phrase: str = ""
+    sentence: str = ""
+    rule: tuple = None           # (weekday, hour_from, hour_to)
+    lunar: tuple = None          # (month, day) for a lunar anniversary
+    solar: tuple = None          # (month, day) for a solar anniversary
+    weight: float = 1.0
+    resolved: bool = False
+    tokens: tuple = ()
+
+    def label(self):
+        if self.target is None:
+            return self.phrase
+        return "%s → %s（%s）" % (self.phrase, fmt_date(self.target), weekday_cn(self.target))
+
+
+@dataclass
+class DueHit:
+    anchor: Anchor
+    reason: str
+    rel_days: int
+    note: str = ""
+
+
+def _cn_int(s):
+    if s is None:
+        return None
+    if str(s).isdigit():
+        return int(s)
+    return NUM_CN.get(str(s)) or zh.chinese_numeral_to_int(str(s))
+
+
+def _month_last_day(year, month):
+    if month == 12:
+        return dt.date(year, 12, 31)
+    return dt.date(year, month + 1, 1) - DAY
+
+
+def _weekday_target(base, name, prefix):
+    idx = WEEK_MAP.get(name)
+    if idx is None:
+        return None
+    monday = base.date() - dt.timedelta(days=base.weekday())
+    if prefix == "下下":
+        return monday + dt.timedelta(days=14 + idx)
+    if prefix == "下":
+        return monday + dt.timedelta(days=7 + idx)
+    if prefix in ("这", "本"):
+        return monday + dt.timedelta(days=idx)
+    if prefix == "上":
+        return monday - dt.timedelta(days=7 - idx)
+    return base.date() + dt.timedelta(days=(idx - base.weekday()) % 7)
+
+
+def _lunar_month_day(month_name, day_s):
+    month = LUNAR_MONTH_NAME.get(month_name)
+    if not month:
+        return None
+    d = day_s
+    if d.startswith("初"):
+        table = "一二三四五六七八九十"
+        day = table.index(d[1]) + 1 if d[1:] in table else None
+    elif d.startswith("廿"):
+        table = "一二三四五六七八九"
+        day = 20 + table.index(d[1]) + 1 if d[1:] in table else 20
+    elif d == "二十":
+        day = 20
+    elif d == "三十":
+        day = 30
+    elif d.startswith("十"):
+        table = "一二三四五六七八九"
+        day = 10 + table.index(d[1:]) + 1 if d[1:] in table else 10
+    else:
+        day = _cn_int(d)
+    if not day or not (1 <= day <= 30):
+        return None
+    return month, day
+
+
+def date_refs(sentence, base):
+    """Every date expression in one sentence, resolved against `base`.
+
+    Returns [(phrase, target_date|None, lunar_md|None, recurring_bool)]; a recurring rule is
+    encoded as phrase == "__rule__:<weekday>:<(h0, h1)>".
+    """
+    out = []
+    s = zh.normalize(sentence)
+    if not s:
+        return out
+    bd = base.date()
+
+    for m in RE_REL_DAY.finditer(s):
+        w = m.group(1)
+        delta = {"大后天": 3, "后天": 2, "明天": 1, "明日": 1, "今天": 0, "今日": 0, "当天": 0, "当日": 0,
+                 "今晚": 0, "今早": 0, "明晚": 1, "明早": 1, "昨天": -1, "昨日": -1, "前天": -2,
+                 "大前天": -3}.get(w)
+        if delta is not None:
+            out.append((w, bd + dt.timedelta(days=delta), None, False))
+
+    for rx in (RE_DAYS_AFTER, RE_DAYS_GUO):
+        for m in rx.finditer(s):
+            n = _cn_int(m.group(1))
+            if not n:
+                continue
+            mult = {"天": 1, "日": 1, "周": 7, "星期": 7, "个星期": 7, "月": 30, "个月": 30}.get(m.group(2), 1)
+            out.append((m.group(0), bd + dt.timedelta(days=n * mult), None, False))
+
+    for m in RE_WEEKDAY.finditer(s):
+        t = _weekday_target(base, m.group(2), m.group(1) or "")
+        if t:
+            out.append((m.group(0).strip(), t, None, False))
+
+    for m in RE_ABS_MONTH_DAY.finditer(s):
+        mon, day = int(m.group(1)), int(m.group(2))
+        if not (1 <= mon <= 12 and 1 <= day <= 31):
+            continue
+        year = bd.year if (mon, day) >= (bd.month, bd.day) else bd.year + 1
+        try:
+            out.append((m.group(0), dt.date(year, mon, day), None, False))
+        except ValueError:
+            continue
+
+    for m in RE_MONTH_DAY.finditer(s):
+        day = _cn_int(m.group(2))
+        if not day or not (1 <= day <= 31):
+            continue
+        pref = m.group(1) or ""
+        if pref in ("下个月", "下月"):
+            mon = 1 if bd.month == 12 else bd.month + 1
+            year = bd.year + (1 if bd.month == 12 else 0)
+        elif pref == "下下个月":
+            mon = (bd.month + 1) % 12 + 1
+            year = bd.year + (1 if bd.month + 2 > 12 else 0)
+        else:
+            year, mon = bd.year, bd.month
+            if day < bd.day and not pref:
+                mon, year = (mon % 12) + 1, year + (1 if mon == 12 else 0)
+        try:
+            out.append((m.group(0), dt.date(year, mon, day), None, False))
+        except ValueError:
+            continue
+
+    for m in RE_MONTH_EDGE.finditer(s):
+        edge, pref = m.group(2), m.group(1) or ""
+        y, mo = bd.year, bd.month
+        if pref in ("下个月", "下月"):
+            mo, y = (bd.month % 12) + 1, bd.year + (1 if bd.month == 12 else 0)
+        if edge in ("月底", "月末"):
+            out.append((m.group(0).strip(), _month_last_day(y, mo), None, False))
+        elif edge in ("月初", "开年"):
+            out.append((m.group(0).strip(), dt.date(y, mo, 1), None, False))
+        elif edge in ("月中", "中旬"):
+            out.append((m.group(0).strip(), dt.date(y, mo, 15), None, False))
+        elif edge in ("年底", "年末"):
+            out.append((m.group(0).strip(), dt.date(y, 12, 31), None, False))
+        elif edge == "年初":
+            out.append((m.group(0).strip(), dt.date(y, 1, 1), None, False))
+
+    for m in RE_FESTIVAL.finditer(s):
+        got = festival_date(m.group(1), bd)
+        if got:
+            out.append((m.group(1), got, None, False))
+
+    for m in RE_BEFORE_N.finditer(s):
+        n = _cn_int(m.group(2))
+        if not n:
+            continue
+        base_fest = festival_date(m.group(1) or "春节", bd)
+        if not base_fest:
+            continue
+        out.append((m.group(0).strip(), base_fest - dt.timedelta(days=n), None, False))
+
+    for m in RE_LUNAR.finditer(s):
+        md = _lunar_month_day(m.group(2), m.group(3))
+        if not md:
+            continue
+        out.append((m.group(0).replace(" ", ""), next_lunar_anniversary(md[0], md[1], bd), md, True))
+
+    for m in RE_EVERY.finditer(s):
+        unit = m.group(1)
+        wd = None
+        if unit in ("周", "个星期", "星期"):
+            mw = re.search(r"(?:周|星期|礼拜)\s*([一二三四五六日天])", s[m.end():m.end() + 6])
+            if mw:
+                wd = WEEK_MAP.get(mw.group(1))
+        hours = None
+        hr = RE_HOUR_RANGE.search(s)
+        if hr:
+            h0, h1 = _cn_int(hr.group(1)), _cn_int(hr.group(3))
+            if h0 is not None and h1 is not None and 0 <= h0 <= 24 and 0 <= h1 <= 24:
+                hours = range_hours(s)
+        if wd is not None or hours is not None:
+            out.append(("__rule__:%s:%s" % (wd, hours), None, None, True))
+    return out
+
+
+class TemporalAnchorIndex:
+    """Anchors for due dates, annual dates, recurring rules, worries and stopped topics."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.anchors = []
+        self.by_idx = {}
+        self.rules = []
+        self.worries = []
+        self.stops = []
+        self._scan_pos = 0
+
+    # ------------------------------------------------------------------ ingest
+    def _record(self, a):
+        self.anchors.append(a)
+        self.by_idx.setdefault(a.idx, []).append(a)
+        if a.kind == "rule":
+            self.rules.append(a)
+        elif a.kind == "worry":
+            self.worries.append(a)
+        elif a.kind == "stop":
+            self.stops.append(a)
+
+    def add(self, idx, turn, text_user, text_all):
+        when = parse_dt(turn.get("time"))
+        if when is None:
+            return
+        user = zh.normalize(text_user or "")
+        sents = zh.split_sentences(user, max_len=120)
+        birthday = any(c in user for c in BIRTHDAY_CUES)
+        deadline = any(c in user for c in DEADLINE_CUES)
+        made = 0
+
+        for sent in sents:
+            for phrase, target, lunar_md, recurring in date_refs(sent, when):
+                if phrase.startswith("__rule__:"):
+                    _, wd_s, hr_s = phrase.split(":", 2)
+                    wd = None if wd_s == "None" else int(wd_s)
+                    hours = None
+                    if hr_s != "None":
+                        h0, h1 = [x.strip() for x in hr_s.strip("()").split(",")]
+                        hours = (int(h0), None if h1 == "None" else int(h1))
+                    self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind="rule",
+                                        rule=(wd, (hours or (None, None))[0], (hours or (None, None))[1]),
+                                        phrase=zh.clip(sent, 60), sentence=sent, weight=1.6,
+                                        tokens=tuple(zh.content_tokens(sent))))
+                    made += 1
+                    continue
+                if lunar_md is not None:                       # a lunar month/day = annual date
+                    self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when,
+                                        kind="birthday" if birthday else "date",
+                                        target=next_lunar_anniversary(lunar_md[0], lunar_md[1], when.date()),
+                                        lunar=lunar_md if birthday else None, phrase=phrase, sentence=sent,
+                                        weight=1.9 if birthday else 1.0,
+                                        tokens=tuple(zh.content_tokens(sent))))
+                    made += 1
+                    continue
+                kind, solar = "deadline" if deadline else "due", None
+                if birthday:
+                    m = RE_ABS_MONTH_DAY.search(phrase)
+                    if m:
+                        kind, solar = "birthday", (int(m.group(1)), int(m.group(2)))
+                self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind=kind, target=target,
+                                    solar=solar, phrase=phrase, sentence=sent,
+                                    weight=1.7 if kind in ("deadline", "birthday") else 1.0,
+                                    tokens=tuple(zh.content_tokens(sent))))
+                made += 1
+
+        # a recurring "every week ..." mention with no resolvable date of its own
+        if not made and RE_EVERY.search(user):
+            hr = RE_HOUR_RANGE.search(user)
+            mw = re.search(r"每(?:周|个?星期|礼拜)\s*([一二三四五六日天])", user)
+            if hr or mw:
+                wd = WEEK_MAP.get(mw.group(1)) if mw else None
+                hours = range_hours(user) if hr else None
+                if wd is not None or hours:
+                    self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind="rule",
+                                        rule=(wd, (hours or (None, None))[0], (hours or (None, None))[1]),
+                                        phrase=zh.clip(user, 50), sentence=sents[0] if sents else user,
+                                        weight=1.6, tokens=tuple(zh.content_tokens(user))))
+
+        if zh.is_negative(user) and not any(c in user for c in RESOLVED_CUES):
+            sent = sents[0] if sents else user[:80]
+            self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind="worry",
+                                target=when.date(), phrase=zh.clip(sent, 60), sentence=sent, weight=1.2,
+                                tokens=tuple(t for t in zh.content_tokens(user) if len(t) >= 2)))
+
+        if any(c in user for c in STOP_CUES):
+            sent = sents[0] if sents else user[:80]
+            self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind="stop",
+                                phrase=zh.clip(sent, 60), sentence=sent, weight=1.5,
+                                tokens=tuple(t for t in zh.content_tokens(user) if len(t) >= 2)))
+
+    # ------------------------------------------------------------------ rewind
+    def truncate(self, token):
+        self.anchors = [a for a in self.anchors if a.idx < token]
+        self.rules = [a for a in self.rules if a.idx < token]
+        self.worries = [a for a in self.worries if a.idx < token]
+        self.stops = [a for a in self.stops if a.idx < token]
+        self.by_idx = {k: [a for a in v if a.idx < token] for k, v in self.by_idx.items() if k < token}
+        self._scan_pos = min(self._scan_pos, token)
+
+    # ------------------------------------------------------------------ query
+    def resolve_worries(self, turns, upto):
+        """A worry is closed when a later turn says how it ended (incremental: each turn read once)."""
+        start = getattr(self, "_scan_pos", 0)
+        if upto <= start:
+            return
+        open_w = [w for w in self.worries if not w.resolved and w.idx < upto]
+        if open_w:
+            for i in range(start, min(upto, len(turns))):
+                txt = zh.normalize((turns[i].get("user") or "") + (turns[i].get("assistant") or ""))
+                if not any(c in txt for c in RESOLVED_CUES):
+                    continue
+                toks = set(zh.content_tokens(txt))
+                for w in open_w:
+                    if w.idx < i and (w.tokens and (set(w.tokens) & toks)):
+                        w.resolved = True
+        self._scan_pos = min(upto, len(turns))
+
+    def query(self, now_dt, turns, upto, cfg=None, qtype=None, question=""):
+        """Due reminders / active rules / recent worries for `now_dt`.
+
+        `upto` must be the real cutoff (not the natural board's probe tail): a tail turn speaks
+        "today", and treating that as a due reminder turns every greeting into a memory dump.
+        """
+        cfg = cfg or self.cfg
+        if now_dt is None:
+            return {"due": [], "rules": [], "worries": []}
+        today = now_dt.date()
+        self.resolve_worries(turns, upto)
+
+        cands = []
+        for a in self.anchors:
+            if a.kind not in ("due", "deadline", "birthday", "date") or a.idx >= upto:
+                continue
+            target = a.target
+            if a.kind == "birthday" and a.lunar:
+                target = next_lunar_anniversary(a.lunar[0], a.lunar[1], today - DAY) or target
+            elif a.kind == "birthday" and a.solar:
+                target = next_solar_anniversary(a.solar[0], a.solar[1], today - DAY) or target
+            if target is None:
+                continue
+            if a.when is not None and a.when.date() >= today:      # said today = not a reminder
+                continue
+            rel = days_between(today, target)
+            if not (-cfg.due_back_days <= rel <= cfg.due_fwd_days):
+                continue
+            score = 2.2 if a.kind in ("deadline", "birthday") else 1.0
+            sent = a.sentence or ""
+            if any(w in sent for w in EVENT_STRONG):
+                score += 1.2
+            if any(w in sent for w in EVENT_WEAK):
+                score += 0.9
+            if any(w in sent for w in COMMIT_CUES):
+                score += 0.8
+            if any(w in sent for w in SELF_CUES):
+                score += 0.9
+            if any(w in sent for w in PLAN_VERBS):
+                score += 0.4
+            if any(w in sent for w in HEDGE_CUES):
+                score -= 1.0
+            if any(ch.isdigit() for ch in sent):
+                score += 0.4
+            score -= 0.25 * max(0, abs(rel))
+            cands.append((score, rel, a, target))
+        cands.sort(key=lambda x: (-x[0], abs(x[1]), -x[2].idx))
+
+        due, clusters, seen = [], [], set()
+        for score, rel, a, target in cands:
+            if a.turn in seen:
+                continue
+            ents = {t for t in zh.content_tokens(a.sentence or "") if len(t) >= 2}
+            if any(len(ents & c) >= 2 for c in clusters):           # same topic, one reminder is enough
+                continue
+            seen.add(a.turn)
+            clusters.append(ents)
+            note = "农历%s" % lunar_label(a.lunar[0], a.lunar[1]) if (a.kind == "birthday" and a.lunar) else ""
+            due.append(DueHit(Anchor(idx=a.idx, turn=a.turn, when=a.when, kind=a.kind, target=target,
+                                     phrase=a.phrase, sentence=a.sentence, lunar=a.lunar, solar=a.solar,
+                                     weight=score, tokens=a.tokens), a.kind, rel, note))
+            if len(due) >= cfg.max_due_blocks:
+                break
+        due.sort(key=lambda h: (abs(h.rel_days), -h.anchor.weight))
+
+        rules = []
+        for a in self.rules:
+            if a.idx >= upto:
+                continue
+            wd, h0, h1 = a.rule or (None, None, None)
+            if wd is None:                                          # "每天七点半" of someone else is not
+                continue                                            # a standing arrangement of his
+            if wd != now_dt.weekday():
+                continue
+            rules.append(DueHit(a, "rule", 0, ""))
+        rules = rules[-cfg.max_rule_blocks:]
+
+        worries = []
+        for w in self.worries:
+            if w.idx >= upto or w.resolved:
+                continue
+            rel = days_between(w.when, today)
+            if cfg.worry_min_days <= rel <= cfg.worry_max_days:
+                worries.append(DueHit(w, "worry", rel, ""))
+        worries.sort(key=lambda h: h.rel_days)
+
+        return {"due": due[: cfg.max_due_blocks], "rules": rules, "worries": worries[: cfg.max_worry_blocks]}
+
+    def suppress(self, idx, turns, cutoff):
+        """Is this turn's topic explicitly shut down later ("别提了")?"""
+        stops = [s for s in self.stops if idx < s.idx < cutoff]
+        if not stops:
+            return False
+        mine = {t for t in zh.content_tokens((turns[idx].get("user") or "") +
+                                             (turns[idx].get("assistant") or "")) if len(t) >= 2}
+        for s in stops:
+            stop_keys = {t for t in zh.content_tokens(s.sentence) if len(t) >= 2}
+            if len(mine & stop_keys) >= 2:
+                return True
+        return False
