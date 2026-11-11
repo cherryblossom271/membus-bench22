@@ -87,6 +87,26 @@ def render_turn(turn, now_dt, question="", label="", max_chars=None, extra_token
     return "%s\n用户：%s\n小满：%s" % (stamp, user, assist)
 
 
+def render_compact(turn, now_dt, question="", label="", user_chars=70, assist_chars=0, extra_tokens=(),
+                   keep_sentences=2):
+    """A one-record-per-fact rendering for *history picks*.
+
+    Measured on the dev split: the needed turn sits at BM25 rank 40-400 for about half the
+    questions, while a full 3-line rendering only fits 4-7 records into the character budget.
+    Rendering a pick as one stamped user line (the fact lives in the user's own words; the
+    assistant's banter does not) fits 3-4x more records for the same characters, which is where
+    the recall actually comes from.
+    """
+    stamp = turn_stamp(turn, now_dt, label)
+    user = focus_text(turn.get("user") or "", question, extra_tokens, keep_sentences, max_chars=user_chars)
+    out = "%s\n用户：%s" % (stamp, user)
+    if assist_chars:
+        assist = focus_text(turn.get("assistant") or "", question, extra_tokens, 1, max_chars=assist_chars)
+        if assist:
+            out += "\n小满：%s" % assist
+    return out
+
+
 class MemoryText:
     """Assembles the prompt: contract head + labelled history blocks + today's anchors."""
 

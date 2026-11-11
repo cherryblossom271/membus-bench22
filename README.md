@@ -81,12 +81,18 @@ PYTHONPATH=../membus-bench22 python -m membus.natural_cli run \
 
 | 环境变量 | 默认 | 说明 |
 |---|---|---|
-| `MEMBUS_EMBED_MODE` | `gateway` | `local` = 全程零调用；`gateway` = 自然榜用 `gw.embed` |
+| `MEMBUS_EMBED_MODE` | `gateway` | `local` = 全程零调用；`gateway` = 自然榜用 `gw.embed`（问答榜另见下一条） |
 | `MEMBUS_EMBED_QUIZ` | `0` | `1` = 两个问答榜也用网关向量（更准，但 C 会涨） |
-| `MEMBUS_BUDGET_MIN` | `1600` | 记忆文本字符预算下限（短消息历史） |
-| `MEMBUS_BUDGET_FACTOR` | `8.0` | 预算 = 该系数 × 平均轮长（长信历史自动放大） |
-| `MEMBUS_QUIZ_PICKS` / `MEMBUS_PICKS_NATURAL` | `7` / `4` | 历史片段条数 |
+| `MEMBUS_USE_VECTOR` | `0` | 本地 hashed 向量通道。**实测有害**（RRF 稀释），默认关，只留作对照 |
+| `MEMBUS_POOL` | `120` | 候选池。答案轮次常在 BM25 的 40–400 名，池太小就进不来 |
+| `MEMBUS_COMPACT_PICKS` | `1` | 历史片段按"一行一条"渲染（同字符装 3 倍记录，收益最大的一处） |
+| `MEMBUS_BUDGET_MIN` / `_FACTOR` / `_MAX` | `1600` / `12.0` / `5000` | 记忆字符预算 = clamp(factor × 平均轮长) |
+| `MEMBUS_NATURAL_FLOOR` | `4500` | 自然榜预算地板（那一榜 `C_ref` 大，字符便宜） |
+| `MEMBUS_PICKS_QUIZ` / `_NATURAL` | `26` / `10` | 片段条数上限（真正生效的上限是字符预算） |
 | `MEMBUS_RERANK_MODE` | `full` | `bm25` / `fused` 是消融开关 |
+
+留余量的建议：自然榜成本已经贴地板（2.83 vs 2.87），想稳一点就
+`MEMBUS_NATURAL_FLOOR=3600` —— 实测 X 类召回不变（54.3%），成本降 12%。
 
 ## 许可
 

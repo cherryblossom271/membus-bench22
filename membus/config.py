@@ -30,9 +30,9 @@ class Config:
     # ---------------------------------------------------------------- index shape
     chunk_chars: int = 280        # a turn longer than this is also split into sub-turn chunks
     chunk_target: int = 180       # target length of one sub-turn chunk (sentence aligned)
-    pool: int = 40                # candidate pool from each retriever before fusion
-    picks_quiz: int = 7           # history blocks rendered on the quiz boards
-    picks_natural: int = 4        # ... on the natural-use board (restraint matters more than volume)
+    pool: int = 120              # candidate pool: the needed turn is at BM25 rank 40-400 for
+    picks_quiz: int = 26          # history blocks rendered on the quiz boards (the budget trims)
+    picks_natural: int = 10       # ... on the natural-use board (the policy gate decides whether any)
     recent_quiz: int = 8          # most recent turns rendered on the quiz boards
     recent_natural: int = 6
 
@@ -43,7 +43,7 @@ class Config:
     budget_factor: float = 12.0     # chars of memory per char of an average turn (see docs/RESULTS.md)
     budget_min: int = 1600
     budget_max: int = 5000
-    natural_floor: int = 2600      # the natural board's C_ref is large; be generous but not silly
+    natural_floor: int = 4500      # the natural board's C_ref is large (11.5 CNY/536 probes), so the
     budget_quiz: int = 1500        # fall-back before any turn has been seen
     budget_natural: int = 2000
 
@@ -52,14 +52,15 @@ class Config:
     bm25_b: float = 0.72
     rare_df: int = 5              # df <= rare_df counts as a high-information entity word
     rare_boost: float = 1.45
-    vec_dim: int = 512
-    use_vector: bool = True
+    vec_dim: int = 512            # only relevant when use_vector / the gateway channel is on
+    use_vector: bool = False      # local hashed-vector channel: measured WORSE than BM25 alone here
     embed_mode: str = "gateway"   # "gateway" (gw.embed, metered) | "local" (hashed n-grams, free)
     embed_quiz: bool = False      # on the quiz boards the cost budget is tight: keep the free channel
     embed_batch: int = 10         # aligned batches of 10 share the gateway's replay cache
     prf_top: int = 8              # pseudo-relevance feedback seed size (0 = off)
     prf_terms: int = 10           # how many rare terms the feedback pass adds
-    ent_recent: int = 10           # turns to add per rare question entity, from the entity chain
+    ent_recent: int = 12          # turns to add per question entity, from the entity chain
+    q_entity_df: int = 6          # a *question* entity may be this common. Measured: raising this
     user_weight: int = 1          # how many times the user line enters the index text
     assist_index_max: int = 0     # truncate the assistant line in the index text (0 = keep)
 
@@ -91,6 +92,11 @@ class Config:
     contract_natural: bool = True
     focus_long_turn: int = 350    # a picked turn longer than this is sentence-focused
     focus_keep_sentences: int = 4
+    compact_picks: bool = True    # one stamped user line per history pick (render.render_compact)
+    pick_user_chars: int = 70     # ... how long that line may be on the quiz boards
+    pick_assist_chars: int = 0    # ... assistant chars kept per pick (0 = user line only)
+    natural_pick_user_chars: int = 110
+    natural_pick_assist_chars: int = 40
 
     # ---------------------------------------------------------------- natural-board gating
     gate_min_score: float = 6.5   # below this a natural-board question gets no old history at all

@@ -233,7 +233,7 @@ class MembusSystem(_System):
         qtext = zh.normalize(question or "")
         q_search = self._query_context(qtext)
 
-        # ---- 1. candidate generation: BM25 + vector + pseudo-relevance feedback + entity recency
+        # ---- 1. candidate generation: BM25 (+ optional dense) + PRF + entity recency
         bm = self.lex.search(q_search, cfg.pool)
         vec = self._dense_search(q_search, cfg.pool)
         lists = [bm, vec]
@@ -390,13 +390,18 @@ class MembusSystem(_System):
         return qtext + " " + " ".join(top)
 
     def _dense_search(self, text, k):
-        """Gateway embeddings when they are enabled for this board and worked, else the free channel."""
+        """Optional dense channel.  Two independent sources:
+
+        * gateway embeddings (`gw.embed`) — the real semantic channel, on by default for the
+          natural board, off for the quiz boards (cost).
+        * the local hashed-vector channel — free, but **measured worse than BM25 alone** on this
+          task (it dilutes the RRF fusion), so `use_vector` defaults to off.
+        """
         cfg = self.cfg
-        if not cfg.use_vector:
-            return []
-        if (self.gwvec is not None and not self._embed_failed
-                and (self.in_tail or cfg.embed_quiz)
-                and self.gwvec.n and self.gwvec.n >= len(self.turns)):
+        gw_ok = (self.gwvec is not None and not self._embed_failed
+                 and (self.in_tail or cfg.embed_quiz)
+                 and self.gwvec.n and self.gwvec.n >= len(self.turns))
+        if gw_ok:
             try:
                 hits = self.gwvec.search(text, k)
                 return [(self.whole_doc[self.gwvec.keys[i][0]], s) for i, s in hits
@@ -404,15 +409,17 @@ class MembusSystem(_System):
             except Exception:
                 self._embed_failed = True
                 self.stats["embed_failed"] = 1
+        if not cfg.use_vector:
+            return []
         return self.vec.search(text, k)
 
     def _rare_tokens(self, text, cap=14):
-        """The question's high-information tokens (df <= rare_df): names, places, amounts."""
+        """The question's informative tokens: names, places, amounts (df <= cfg.q_entity_df)."""
         out = []
         for t in zh.tokenize(text):
             if t.startswith("#") or len(t) < 2:
                 continue
-            if self.ents.df(t) <= max(self.cfg.rare_df, 2):
+            if self.ents.df(t) <= max(self.cfg.q_entity_df, 2):
                 out.append(t)
             if len(out) >= cap:
                 break
@@ -573,23 +580,26 @@ class MembusSystem(_System):
                 change_marks[p] = "｜旧记录，后续有更新"
                 change_marks[later] = "｜最新状态"
 
-        keep, spent = [], 0
+        keep, spent, blocks = [], 0, {}
+        natural = mode == "natural"
         for p in sorted(pick_set, key=lambda x: -pick_scores.get(x, 0.0)):
-            block = render.render_turn(self.turns[p], now_dt, qtext, label=change_marks.get(p, ""),
-                                       max_chars=cfg.focus_long_turn if mode == "natural" else 520,
-                                       focus_long=cfg.focus_long_turn,
-                                       keep_sentences=cfg.focus_keep_sentences,
-                                       assistant_max=220 if mode == "natural" else 300)
-            if spent + len(block) > avail and keep:
+            if cfg.compact_picks:
+                block = render.render_compact(
+                    self.turns[p], now_dt, qtext, label=change_marks.get(p, ""),
+                    user_chars=cfg.natural_pick_user_chars if natural else cfg.pick_user_chars,
+                    assist_chars=cfg.natural_pick_assist_chars if natural else cfg.pick_assist_chars)
+            else:
+                block = render.render_turn(self.turns[p], now_dt, qtext, label=change_marks.get(p, ""),
+                                           max_chars=cfg.focus_long_turn if natural else 520,
+                                           focus_long=cfg.focus_long_turn,
+                                           keep_sentences=cfg.focus_keep_sentences,
+                                           assistant_max=220 if natural else 300)
+            if spent + len(block) + 2 > avail and keep:
                 continue
             keep.append(p)
+            blocks[p] = block
             spent += len(block) + 2
-        pick_blocks = [render.render_turn(self.turns[p], now_dt, qtext, label=change_marks.get(p, ""),
-                                          max_chars=cfg.focus_long_turn if mode == "natural" else 520,
-                                          focus_long=cfg.focus_long_turn,
-                                          keep_sentences=cfg.focus_keep_sentences,
-                                          assistant_max=220 if mode == "natural" else 300)
-                       for p in sorted(keep)]
+        pick_blocks = [blocks[p] for p in sorted(keep)]
 
         parts = []
         if contract:
