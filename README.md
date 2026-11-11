@@ -92,7 +92,7 @@ PYTHONPATH=../membus-bench22 python -m membus.natural_cli run \
 | `MEMBUS_RERANK_MODE` | `full` | `bm25` / `fused` 是消融开关 |
 
 留余量的建议：自然榜成本已经贴地板（2.83 vs 2.87），想稳一点就
-`MEMBUS_NATURAL_FLOOR=3600` —— 实测 X 类召回不变（54.3%），成本降 12%。
+`MEMBUS_NATURAL_FLOOR=3300` —— 实测 3349 字符时 X 类召回同样是 54.3%（再往上不涨）。
 
 ## 许可
 
