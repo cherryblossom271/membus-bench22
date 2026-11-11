@@ -28,12 +28,17 @@ def rel_days(now_dt, when_dt):
     return (now_dt.date() - when_dt.date()).days
 
 
-def turn_stamp(turn, now_dt, label=""):
+def turn_stamp(turn, now_dt, label="", short=False):
+    """`short` drops the year and the clock: `[第1234轮 11-05 周四 3天前]` is 20 chars instead of 40,
+    which at ~70 chars per record is worth about one extra record per prompt."""
     when = parse_dt(turn.get("time"))
     if when is None:
         return "[第%s轮]%s" % (turn.get("turn"), label)
     d = rel_days(now_dt, when)
     tail = "今天" if d == 0 else ("%d天前" % d if d > 0 else "第%d天后" % (-d))
+    if short:
+        return "[第%s轮 %s %s %s]%s" % (turn.get("turn"), when.strftime("%m-%d"),
+                                       weekday_cn(when), tail, label)
     return "[第%s轮 | %s | %s]%s" % (turn.get("turn"), fmt_stamp(when), tail, label)
 
 
@@ -72,8 +77,8 @@ def focus_text(text, question, extra_tokens=(), keep=4, max_chars=None):
 
 
 def render_turn(turn, now_dt, question="", label="", max_chars=None, extra_tokens=(), focus_long=350,
-                keep_sentences=4, assistant_max=260):
-    stamp = turn_stamp(turn, now_dt, label)
+                keep_sentences=4, assistant_max=260, short_stamp=False):
+    stamp = turn_stamp(turn, now_dt, label, short=short_stamp)
     user = normalize(turn.get("user") or "")
     assist = normalize(turn.get("assistant") or "")
     if max_chars and len(user) + len(assist) > max_chars:
@@ -88,16 +93,17 @@ def render_turn(turn, now_dt, question="", label="", max_chars=None, extra_token
 
 
 def render_compact(turn, now_dt, question="", label="", user_chars=70, assist_chars=0, extra_tokens=(),
-                   keep_sentences=2):
+                   keep_sentences=2, short_stamp=True):
     """A one-record-per-fact rendering for *history picks*.
 
     Measured on the dev split: the needed turn sits at BM25 rank 40-400 for about half the
     questions, while a full 3-line rendering only fits 4-7 records into the character budget.
     Rendering a pick as one stamped user line (the fact lives in the user's own words; the
     assistant's banter does not) fits 3-4x more records for the same characters, which is where
-    the recall actually comes from.
+    the recall actually comes from.  The stamp keeps weekday + day-delta (the two things a
+    non-thinking answer model cannot compute) and drops the year and the clock.
     """
-    stamp = turn_stamp(turn, now_dt, label)
+    stamp = turn_stamp(turn, now_dt, label, short=short_stamp)
     user = focus_text(turn.get("user") or "", question, extra_tokens, keep_sentences, max_chars=user_chars)
     out = "%s\n用户：%s" % (stamp, user)
     if assist_chars:

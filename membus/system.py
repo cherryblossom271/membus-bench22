@@ -550,7 +550,7 @@ class MembusSystem(_System):
         recent_blocks = [render.render_turn(self.turns[i], now_dt, qtext, max_chars=420,
                                             focus_long=cfg.focus_long_turn + 60,
                                             keep_sentences=cfg.focus_keep_sentences,
-                                            assistant_max=200) for i in recent]
+                                            assistant_max=200, short_stamp=True) for i in recent]
         # the most recent turns must survive, but they may not eat the whole budget
         cap = 0.46 * budget
         while len(recent) > 3 and sum(len(b) + 2 for b in recent_blocks) > cap:

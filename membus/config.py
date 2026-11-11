@@ -41,9 +41,9 @@ class Config:
     # budget scales with how long this persona's turns are, because C_ref scales the same way:
     # a short-message history has a tiny C_ref, a long-letter history a large one.
     budget_factor: float = 12.0     # chars of memory per char of an average turn (see docs/RESULTS.md)
-    budget_min: int = 1600
+    budget_min: int = 1150      # measured: the cost term is worth more than the last 1.5pp of fact coverage
     budget_max: int = 5000
-    natural_floor: int = 4500      # the natural board's C_ref is large (11.5 CNY/536 probes), so the
+    natural_floor: int = 3300      # the natural board's C_ref is large (11.5 CNY/536 probes), so the
     budget_quiz: int = 1500        # fall-back before any turn has been seen
     budget_natural: int = 2000
 
