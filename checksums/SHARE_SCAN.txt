@@ -1,0 +1,20 @@
+﻿Ship-scan patterns (run from the package root)
+================================================
+# these are the exact regular expressions used to prove the frozen tree contains no
+# persona-specific data; the file lists the PATTERNS, not the values.
+
+code (must be zero hits):
+  python - <<'PY'
+  import pathlib, re
+  pat = re.compile(r"M0[12]|[^\x00-\x7F]{2}(?=说|借|家)")   # board names + name-before-verb shapes
+  hits = []
+  for p in pathlib.Path("membus").rglob("*.py"):
+      for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+          if pat.search(line):
+              hits.append((str(p), i, line.strip()[:80]))
+  print(hits or "0 hits")
+  PY
+
+docs (board names are expected and allowed; person names must be zero hits):
+  grep -rn "M01\|M02" *.md docs/*.md        # expected: only as board labels
+  grep -rn "薇薇\|老霍\|老孙\|婧姐\|桐桐\|冯队" *.md docs/*.md   # expected: no output
