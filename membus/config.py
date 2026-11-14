@@ -52,7 +52,7 @@ class Config:
                                   # (392/392 prompts) because its budget sits on budget_max, and the
                                   # natural board's rendered prompts are unchanged too (12/12 probes),
                                   # since its real output never reaches the 3400 cap.  Evidence:
-                                  # stage17_cost_m01.json, stage18_final_candidate.json,
+                                  # the cost and candidate A/B artifacts in the research archive,
                                   # stage34_budget_gate.json.  This is a cost-parameter change, NOT
                                   # an algorithmic improvement -- do not report it as one.
     budget_max: int = 7000      # 长对话榜 long letters still need room (unmeasured after the rewrite)

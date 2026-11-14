@@ -81,7 +81,7 @@ class DateParserTests(unittest.TestCase):
         got = date_refs("她生日农历腊月十八", self.base)
         self.assertTrue(any(x[3] and x[2] == (12, 18) for x in got), got)
         # 春节 2027 is 02-06, so "春节前三天" is 02-03 (the dataset's own due item says so)
-        targets = [x[1] for x in date_refs("老霍说春节前三天之前给她个答复", self.base) if x[1]]
+        targets = [x[1] for x in date_refs("某甲说春节前三天之前给她个答复", self.base) if x[1]]
         self.assertIn(dt.date(2027, 2, 3), targets, targets)
 
     def test_today_resolves_to_the_base_day(self):
