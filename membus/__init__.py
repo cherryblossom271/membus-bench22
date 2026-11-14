@@ -17,7 +17,7 @@ or use the shipped wrappers, which do the same thing and are import-safe:
 from .config import Config, DEFAULT
 from .system import MembusSystem
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 NAME = "membus-bench22"
 ALIASES = ("membus", "membus-lite", "membus-v22")
 

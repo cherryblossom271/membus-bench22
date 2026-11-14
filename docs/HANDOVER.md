@@ -1,9 +1,19 @@
 # 交接 · 中文陪伴记忆 Benchmark 2.2 参赛仓 `membus-bench22`
 
+> ## ⚠️ 2026-11-11 23:30：阶段 1 已实测，本文件的推算全部作废
+>
+> 先用官方 scoring + 官方 judge prompt 跑了 120 题：**A = 27.50**（D 34.62 / L 20.39，区间 17.02–38.41）。
+> 对照 bm25 45.0、qwen-base 51.2 → **现在明显低于基线**。
+> 本文件 §3、§7 里所有"A/S 推算"以及"预算该压到成本地板附近"的结论请**不要再用**。
+> **最新、完整、可接手的交接在这里：**
+> `D:\harness deepseek\_bench22_contest\交接-阶段1实测-20261111.md`
+> （含缺陷清单 D1–D6、逐题型真值表、复跑命令、坑、决策树）。本文件只保留"现场与工具"部分仍然有效。
+
 > 写给**下一个接手的人**（新会话，没有任何上文）。读完这一份就能判断局面、复验、继续。
-> 最后更新：v0.9.2（commit `4bdd28d`，tag `v0.9.2`）。
-> 如果你只想看三行：① 东西在 `D:\harness deepseek\_bench22_contest\`；② 现在推算综合 **S≈53（区间 50–57）**，
-> 对照 qwen-base 封存 48.7 / bm25 46.9；③ **A 是推算的**（这台机器没有密钥，官方 dev 跑发不出一次答题/判分调用）。
+> 最后更新：**v0.10.0 工作区（未提交，见 §5）**。
+> 三行版：① 东西在 `D:\harness deepseek\_bench22_contest\`；② 离线推算综合 **S ≈ 53~59**
+> （两个校准模型并排，qwen-base 封存 48.7）；③ **A 仍然没有真测过** —— 这台机器没有密钥，
+> 官方 dev 跑发不出一次答题/判分调用。**下一步第一件事就是申请那一次 dev 试跑。**
 
 ---
 
@@ -16,12 +26,12 @@ D:\harness deepseek\_bench22_contest\
 │     ├─ dataset\                    809 道 dev 题 + 两本历史 + 自然榜 95 探针
 │     ├─ harness\bench22\            官方评测程序（未改一行）
 │     └─ harness\runs\bench22\       官方 runner 的输出（contexts/answers/judgments/summary）
-├─ membus-bench22\                   我们的参赛仓（MIT，2733 行 Python，git 仓，3 个 tag）
-│  ├─ membus\                        引擎
-│  ├─ tools\                         评测/桩网关/行尾修复
+├─ membus-bench22\                   我们的参赛仓（MIT，git 仓）
+│  ├─ membus\                        引擎（system/fuse/render/policy/temporal/entities/lexical/zh/calendar_cn/config/vector）
+│  ├─ tools\                         评测与拟合工具（见 §6）
 │  ├─ tests\test_membus.py           20 条离线单测
 │  └─ docs\{DESIGN,RESULTS,AUDIT,HANDOVER}.md
-└─ _bench22_out*\ _scratch\          我的实测输出与调试脚本（不进仓，可删）
+└─ _bench22_out*\ _proxy*\ _scratch\ 实测输出与调试脚本（不进仓，可删）
 ```
 
 **Python**：本机默认 `python`（3.12.10）**没有 numpy**。用这个：
@@ -31,7 +41,7 @@ C:\Users\31009\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.
 ```
 
 **密钥**：没有。`DASHSCOPE_API_KEY` / DeepSeek key 文件都不存在，所以 `bench22.gateway` 起不来、
-官方 runner 的答题/判分调用会失败。**协议验证用我们的本地桩网关**（见 §6）。
+官方 runner 的答题/判分调用会失败。**协议验证用我们的本地桩网关**（见 §6 ⑤）。
 
 ---
 
@@ -50,62 +60,65 @@ C:\Users\31009\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.
 
 ### 3.1 三榜实测（dev，零模型调用，可复现）
 
-| 榜 | 池召回@120 | reach | fact_cov | 字符/题 | C（元/整榜） | 成本项 | S（推算） |
+| 榜 | reach | ureach（成对全中） | A_px | 字符/题 | C（元/整榜） | 成本项 | S（推算） |
 |---|---|---|---|---|---|---|---|
-| 短对话 M01（417 题） | 56.4% | 39.5% | 55.9% | **1181** | 0.317（按 300 题口径） | **+5.47** | **≈50.3** |
-| 长对话 M02（392 题） | 62.0% | **49.4%** | 67.8% | 4052 | 1.087 | **+6.00**（满） | ≈40.4 |
-| 自然用记忆（95 探针） | — | **X 54.3% · X4 76.9%**（H 84.6%） | — | 3082 | 2.69（含自然榜 embed 1.21） | **+6.00**（满） | ≈61.1 |
-| **加权 0.25/0.25/0.5** | | | | | 系统侧合计 ≈¥4.1 | | **≈53.2（50–57）** |
+| 短对话 M01 | **59.1%** | 74.7% | 18.0 | 3261 | 0.875 | +1.07 | 55.3（F）/ 63.7（R） |
+| 长对话 M02 | 48.8% | 61.9% | 19.5 | 6751 | 1.811 | +4.18 | 37.9（F）/ 39.3（R） |
+| 自然用记忆（95 探针） | X **62.5%** · X4 **84.6%** | — | — | 2533 | 2.42 | +6.00（满） | 61（55~66） |
+| **加权 0.25/0.25/0.5** | | | | | 系统侧 ≈¥5.1 | | **≈53 ~ 59** |
 
-对照（官方公布）：qwen-base dev 41.8 / 封存 **48.7**；bm25-recent6 dev 44.5 / 封存 **46.9**。
-bm25 的同类实测：M01 reach 42.4 / 1504 字符，M02 reach 48.3 / 6791 字符，自然榜 X 22.9% / X4 **0.0%**。
+对照（同一次离线跑）：bm25-recent6 M01 reach 42.4 / A_px 14.5 / 1504 字符；M02 48.3 / 20.2 / 6791；
+自然榜 X 22.9% / X4 0.0%。公开成绩：qwen-base dev 41.8 / 封存 **48.7**；bm25 dev 44.5 / 封存 46.9。
 
 ### 3.2 这个数里哪些是硬的
 
-* **C 与成本项：精确。** 按官方 `prices.json`，`C ≈ 字符 × 0.69 × 1.296e-6 × 题量`（0.69 是用 bm25 公布的 C 反解的，与官方 `MEM_TOK_PER_CHAR=0.70` 一致）。
-* **reach / fact_cov / X 类：实测**，口径与官方 `x_diagnostics` 一致（答案键 `anchors[].last_turn` 有没有进记忆文本）。
-* **A：全是推算。** 短榜用两个公开基线校准 `A ≈ 42.7 + 0.055·reach`（bm25 42.4→45.0、full-context 86.0→47.4），
-  长榜只能按同量级 bm25 外推，自然榜用官方 `200·R·P/(R+P)` + 假设 `m_X≈0.66·X_reach`、`P≈90.6`。
-  方法全文在 `docs/RESULTS.md §3`，**别把 53 当榜单成绩**。
+* **C 与成本项：精确**（官方价目表 + 字符数）。
+* **reach / ureach / A_px / X 类：实测**（口径见 `docs/RESULTS.md` 顶部）。
+* **A：全是推算**，两个校准模型并排（模型 R 用 reach，模型 F 用 A_px）。
+* **`A_px` 在 `due_day / date_key / aggregate / condition_*` 四个家族上恒为 0**（bm25 也一样，
+  而 bm25 的官方 A 是 45.0）—— 它是**同榜 A/B 的尺**，不是分数。
 
 ---
 
 ## 4. 已经做完的事（决策 + 被否掉的实验，省你重试）
 
-引擎结构见 `docs/DESIGN.md`。三条关键结论都是**实测**出来的：
+引擎结构见 `docs/DESIGN.md`。这一版（v0.10）的关键结论都是**实测**出来的：
 
-1. **瓶颈不是索引，是选层 + 字符预算。** BM25 的 recall@10/40/100/400 = 36.5/44.4/55.6/**70.3%** —— 七成的题索引里本来就有那一轮。
-   → 所以做"压缩记录"：历史片段渲染成一行 `[第1234轮 11-05 周四 3天前] 用户：<70 字>`，同字符从 4–7 条变 12–20 条。
-2. **我自己的 hashed n-gram 向量通道是有害的。** 关掉它：自然榜 X 51.4→**54.3%**、X4 69.2→**76.9%**（弱通道在 RRF 里稀释 BM25 名次）。
-   → `use_vector=False` 默认关闭。**真正的语义通道只有 `gw.embed`**（见 §7 第 3 条）。
-3. **分数对"内存量"的敏感度两榜差 17 倍。** 短榜 0.055 A/pp·reach（给 100 倍记忆只涨 2.4 分），自然榜约 0.9 A/pp。
-   → 预算按榜分配：短榜压到成本地板附近（1150 字符），自然榜给到 3300（在 `C_ref/4` 地板内）。
+1. **"压到成本地板附近"是错的取舍。** v0.9.2 用 `A ≈ 42.7 + 0.055·reach` 推出"少给记忆更划算"，
+   那条线来自 full-context（退化样本）。改用三个健康基线（无历史/recent6/bm25）标定，`A ≈ 1.06·reach`
+   —— 加料在成本项上是净赚。所以预算从 1150/4052 提到 **3400/6751**。
+2. **重排器不该手调。** `tools/fit_rerank.py` 在 dev 上按 `case_id` 分组 5 折拟合线性权重，
+   前 30 名命中率 M01 37.4 → **48.9%**、M02 23.5 → **32.1%**（out-of-fold）。权重落在
+   `membus/weights-v1.json`（纯特征权重，无任何人物数据），`Config.rerank_weights` 指过去。
+3. **渲染要按"历史是短消息还是长信"分级**（`render_mode="auto"`）：短消息留"带数值的句子"，
+   长信留整封。同一份预算下 A_px 从 10.5/12.8 涨到 **18.0/19.5**。
+4. **候选池要按轮去重**（`chunk_per_turn=2`）：一封长信原来贡献 6 个子块，把 120 的池子挤成 20 个真实轮次。
+5. **到期锚点渲染要省字符**：锚点轮 380 字 + 同段邻轮各 110 字（原来每轮 430 字 × 3）。
+   自然榜 X4 76.9 → **84.6%**，同字符下还能多放 picks。
 
-被否掉、**不要重试**的实验：
-
-| 实验 | 结果 |
-|---|---|
-| 本地 hashed 向量 + RRF | 自然榜 X −2.9pp、X4 −7.7pp（见上） |
-| 每个 pick 的用户行 70→110 字符 | M02 reach 49.4→46.3（多给的 40 字换掉一整条记录） |
-| 每个 pick 再加 40 字"小满" | M02 reach 49.4→45.7（事实在用户自己那句话里） |
-| 自然榜 picks 从 10 收到 2（"只提到期的事"） | X 54.3→48.6（克制风险应由"低落不翻旧账 + 叫停闸"承担，不靠少给） |
-| 实体 df 阈值 6→30（想抓人名这类常见词） | 自然榜 X 54.3→48.6（常见词稀释） |
-| PRF 伪相关反馈（`prf_top=8`） | 零增益 |
-| 自然榜预算继续加（3652/4365 字符） | X 停在 54.3%（饱和） |
+被否掉、**不要重试**的实验：见 `docs/RESULTS.md §1.2`（整信渲染配小预算、压缩记录配大预算、
+长信切 300 字、自然榜 picks 14、到期门槛放宽、本地 hashed 向量）。
 
 ---
 
 ## 5. 版本与回滚
 
 ```
-4bdd28d  v0.9.2  记录密度轮（短时间戳 + 预算压到成本地板）      ← 当前
-2baf822         文档口径修正
-a1571f5  v0.9.1  实测轮（压缩记录 + 池 120 + 关掉本地向量）
-480b15f  v0.9.0  第一版（零调用引擎 + 20 单测 + 三个工具）
+v0.9.2  4bdd28d  记录密度轮（压缩记录 + 预算压到成本地板）  ← 上一个 tag
+        80baff2  之后只有一个 docs 提交（自然榜地板口径修正），代码未变
+v0.10.0 (未提交) 渲染分级 + 拟合重排 + 池去重 + 预算上移 + 承诺锚点   ← 当前工作区
 ```
 
-回滚：`git -C membus-bench22 checkout v0.9.1`（或 `reset --hard`）。
-所有配置都能用环境变量临时覆盖，**不用改代码**：`MEMBUS_<大写下划线名>`，例如 `MEMBUS_POOL=300`。
+**这一版还没提交**（本项目规矩：没有 YG 明确要求就不 commit）。要提交：
+
+```
+git -C "D:\harness deepseek\_bench22_contest\membus-bench22" add -A
+git -C "D:\harness deepseek\_bench22_contest\membus-bench22" commit -m "v0.10.0: graded rendering, fitted reranker, pool diversity, promise anchors"
+git -C "D:\harness deepseek\_bench22_contest\membus-bench22" tag v0.10.0
+```
+
+回滚：`git checkout v0.9.2`（或把 `MEMBUS_RERANK_WEIGHTS=` 置空回到手调权重）。
+所有配置都能用环境变量临时覆盖，**不用改代码**：`MEMBUS_<大写下划线名>`，例如 `MEMBUS_BUDGET_MIN=2000`。
 
 ---
 
@@ -123,45 +136,38 @@ cd $base; & $PY -m unittest discover -s tests -v
 cd $B; & $PY dataset\read_exam_v22.py --verify-all
 & $PY -m unittest discover -s ..\tests -p "test_bench22*.py"
 
-# ③ 三榜离线实测（零调用，M01 约 15s、M02 约 70s、自然榜约 150s）
+# ③ 两榜 A/B 代理（零调用，M01 约 20s、M02 约 70s）
 cd $base
-& $PY tools\offline_eval.py --release "$B\dataset" --systems membus-bench22,bm25-recent6 --persona both --out ..\_out
+& $PY tools\ab_proxy.py --release "$B\dataset" --systems membus-bench22,bm25-recent6 --persona both --out ..\_proxy
+#    期望：M01 reach 59.1 A_px 18.0 chars 3261 / M02 48.8 19.5 6751 / bm25 14.5 与 20.2
 
-# ④ 召回天花板（判断"索引里有没有"）
-& $PY tools\bench_recall.py --release "$B\dataset" --persona M01
+# ④ 自然榜代理（零调用，约 100s）
+& $PY tools\ab_natural.py --release "$B\dataset" --systems membus-bench22 --out ..\_nat
+#    期望：X 62.5 X4 84.6 Y 100（零泄漏）chars 2533
 
 # ⑤ 协议 / 泄漏 / 尾巴污染（起本地桩网关；它没有模型质量，只验协议与成本口径）
-$ledger = '"' + $B + '\harness\runs\bench22\spend-ledger.jsonl' + '"'
-Start-Process $PY -ArgumentList @("tools\stub_gateway.py","--port","18877","--ledger",$ledger) -WorkingDirectory $base
+& $PY tools\stub_gateway.py --port 18877 --ledger "$B\harness\runs\bench22\spend-ledger.jsonl"   # 另一个窗口
 $env:PYTHONPATH = $base + ';' + $B + '\harness'; $env:MEMBUS_EMBED_MODE='local'
 & $PY -m membus.runner --release "$B\dataset" --system membus-bench22 --split dev --run chk --sentinel --sentinel-n 12 --gateway "http://127.0.0.1:18877/v1"
 & $PY -m membus.natural_cli run     --release "$B\dataset" --natural "$B\dataset\natural" --system membus-bench22 --split dev --run chkN --sample 12 --gateway "http://127.0.0.1:18877/v1"
 & $PY -m membus.natural_cli judge   --release "$B\dataset" --natural "$B\dataset\natural" --system membus-bench22 --split dev --run chkN --sample 12 --gateway "http://127.0.0.1:18877/v1"
 Copy-Item "$B\harness\runs\bench22\spend-ledger.jsonl" "$B\harness\runs\bench22\natural\spend-ledger.jsonl" -Force
 & $PY -m membus.natural_cli summarize --release "$B\dataset" --natural "$B\dataset\natural" --system membus-bench22 --split dev --run chkN --sample 12
+#    期望：sentinel 0/24；summarize 的 leaks 0 contam 0
 ```
-
-**期望值**（v0.9.2 实测）：单测 20 OK / 官方 0 errors + 12 OK / M01 reach 39.5 cov 55.9 1181 字符 /
-M02 49.4 67.8 4052 / 自然榜 X 54.3 X4 76.9 3082 / 哨兵 **0/24** / 自然榜 `leaks=0 contam=0`。
 
 ---
 
-## 7. 下一步（按期望值排序，每条都能量化或明确标注"测不出"）
+## 7. 下一步（按"可测量性"排序）
 
-1. **离线 A 代理（推荐先做，免费、可复现）。**
-   现在唯一没被离线量化的东西是"提示词层改动对 A 的影响"（准则文本、`[最新状态]` 标注、时间换算块要不要留）。
-   做法：用官方通过规则在本地实现 `pass_proxy` —— 每题**所有 `required` 的硬事实**（数字/日期/量词 token）都在记忆文本里，
-   且**没有任何 `forbidden`/`tempting_fabrications` 的硬值**，才算通过；再套官方的成对单元（twin 两题都要过）与
-   `severe ×2`、D/L 分桶，得到 A 的代理。它会在 **unit 级别**给出通过率，比现在的 `fact_cov` 更接近 A，
-   而且可以直接用来 A/B 不同提示词版本。落点：`tools/offline_eval.py` 里加一个 `pass_proxy` 指标（约 40 行）。
-2. **长榜还差 12.6pp 的"池→最终"损耗**（62.0 → 49.4）。可试：同会话合并（一封信命中多处时合并成一条，省时间戳）、
-   或把 picks 的排序从"分数序"改成"分数 + 相邻奖励"（让同一次对话的轮次成组出现，读起来像一段而不是碎片）。
-   每次改完看 `reach` 与 `fact_cov`，两个都涨才留。
-3. **语义向量这条路（要密钥，只能在官方运行里验）。** `MEMBUS_EMBED_MODE=gateway` 默认只在自然榜开（那里几乎不占成本项：
-   C_ref=11.48，加 1.21 仍在地板内）；`MEMBUS_EMBED_QUIZ=1` 会把两个问答榜也开（M01 +¥0.37、M02 +¥1.35，短榜成本项 −1.7）。
-   代码路径已用桩网关跑通，但**收益无法在无密钥环境量化**。这是"要不要花 1.7 分成本项去换语义召回"的判断题。
-4. **官方 dev 试跑（用户已同意"等训练到上限再做一次"）。** 每队一次、押金 ¥50、封顶 ¥50。
-   我们三榜系统侧 ≈¥4.1，加答题判分约 ¥23。跑完就能：拿到真 A 校准全部推算、定死第 3 条的开关。
+1. **官方 dev 试跑**（每队一次、押金 ¥50、封顶 ¥50）。**这是唯一能把 A 定死的动作**，也是 §3 里
+   所有"推算"变"实测"的唯一路径。跑之前先看 §8 的余量提醒：M01 成本 0.875（地板 0.280）、
+   M02 1.811（地板 1.189）、自然榜 2.42（地板 2.87）。三榜系统侧 ¥5.1，加答题判分 ≈ ¥24 < ¥50。
+2. **长对话榜还平在 bm25**（25% 权重）。两个可测方向：同会话合并渲染；或 `MEMBUS_EMBED_QUIZ=1`
+   打开网关语义通道（M02 +¥1.35 ⇒ 成本项 −2.4，召回涨多少只能真跑测）。
+3. **自然榜 X8（她自己答应过的事）33% → ？** 承诺锚点已入库（M01 26 条 / M02 112 条），
+   但 6 个探针里 4 个"命中了同一话题的另一轮"：需要在锚点命中后按实体把同一段的其它轮拉进来。
+4. **`used_when_reached`**（进了之后用上）—— A_nat 从 60 到 70 的唯一入口；只能真跑验。
 
 ---
 
@@ -169,46 +175,55 @@ M02 49.4 67.8 4052 / 自然榜 X 54.3 X4 76.9 3082 / 哨兵 **0/24** / 自然榜
 
 | 项 | 值 | 为什么 |
 |---|---|---|
-| `embed_mode` / `embed_quiz` | `gateway` / `False` | 自然榜用网关向量（成本可忽略），问答榜只走本地 |
+| `rerank_weights` | `weights-v1.json` | dev 拟合（分组 5 折 out-of-fold 涨 8–11pp） |
+| `render_mode` / `auto_whole_chars` | `auto` / `220` | 平均轮长 ≥220 字 ⇒ 长信历史 ⇒ 渲染整封 |
+| `budget_min` / `budget_factor` / `budget_max` | `3400` / `22.0` / `7000` | 实测 A_px 到 ~3000 字符仍在涨 |
+| `natural_floor` / `natural_cap` | `3300` / `3400` | 自然榜 C_ref 大，但不能越过 `C_ref/4` |
+| `pool` / `chunk_per_turn` | `120` / `2` | 答案轮常在 40–400 名；一封长信只许占 2 个候选 |
+| `picks_quiz` / `picks_natural` | `26` / `10` | 真正生效的上限是字符预算；自然榜 14 实测变差 |
+| `fact_user_chars` / `fact_assist_chars` | `200` / `50` | 短消息历史：留带数值的句子 |
+| `recent_quiz` / `recent_natural` | `8` / `6` | 长信历史里最近窗口会被 0.46×预算自动裁到 3–4 条 |
+| `due_back_days` / `due_fwd_days` | `0` / `1` | 到期日就是今天；`−1` 会把"昨天的事"当提醒 |
+| `due_quiz_min_score` / `due_min_score` | `0.9` / `2.0` | 测验榜考"该不该提醒"，自然榜考"别乱提醒" |
+| `due_natural_max` / `due_quiz_max` | `3` / `2` | 每个到期块 380 字 + 邻轮 110 字 |
+| `gate_min_score` / `gate_entity_hit` | `4.5` / `0.34` | 召回侧权重是克制侧 ~5 倍，闸门偏松 |
+| `embed_mode` / `embed_quiz` | `gateway` / `False` | 自然榜用网关向量（成本在地板内），问答榜只走本地 |
 | `use_vector` | `False` | 本地哈希向量实测有害 |
-| `pool` | `120` | 答案轮常排 40–400 名 |
-| `compact_picks` / `pick_user_chars` / `pick_assist_chars` | `True` / `70` / `0` | 一行一条记录，事实在前半句 |
-| `natural_pick_user_chars` / `_assist_chars` | `110` / `40` | 自然榜要一点上下文 |
-| `budget_min` / `budget_factor` / `budget_max` | `1150` / `12.0` / `5000` | 预算 = clamp(factor × 平均轮长) |
-| `natural_floor` | `3300` | 自然榜 C_ref 大；实测 3082 字符时 X 已饱和 |
-| `picks_quiz` / `picks_natural` | `26` / `10` | 真正生效的上限是字符预算 |
-| `due_back_days` / `due_fwd_days` | `1` / `1` | ±2 会把 `no_due_control` 提前两天当"明天到期" |
-| `due_min_score` | `2.0` | 低于这个不是承诺，是闲聊 |
-| `q_entity_df` / `ent_recent` | `6` / `12` | 问题侧实体阈值（放宽到 30 实测变差） |
-| `rerank_mode` | `full` | `bm25`/`fused` 是消融开关 |
 
-成本余量提醒：自然榜 2.69 vs 地板 2.87（**余量约 6%**，地板 = C_ref 11.481 ÷ 4），短榜 0.317 vs 地板 0.280（还有 0.53 分可赚，但需要 ≤1043 字符，
-现在 1181 已经是"契约头 + 到期块 + 最近窗口"的硬底）。长榜/自然榜**已经在地板上**，再省不加分。
+**成本余量提醒**：自然榜 2.42 vs 地板 2.87（余量 15%）；短榜 0.875 vs 地板 0.280（**还有 3.4 分可赚，
+但需要 ≤1043 字符 —— 那就是"回到 v0.9.2"，代价是 reach 掉 20pp**）；长榜 1.811 vs 1.189。
 
 ---
 
 ## 9. 坑（这一轮实际踩过的，别重踩）
 
-1. **PowerShell 不支持 heredoc**（`python - <<EOF` 会报"缺少文件规范"）→ 把脚本写成 `.py` 文件再跑。
-2. **`[IO.File]::ReadAllText` 用的是进程 CWD，不是 PowerShell 的 `cd`** → 一律用绝对路径。
-3. **`Set-Content -Encoding UTF8`（PowerShell 5.1）会写 BOM** → 用 `[Text.UTF8Encoding]::new($false)` 写，或者事后剥 BOM。
-   仓里现在 0 个 BOM，别弄脏。
-4. **`Start-Process` 传带空格的路径必须自己加引号**（`'"' + $p + '"'`），否则桩网关静默起不来。
-5. **官方 harness 的 `ROOT` 是 `benchmark-2.2/harness/`**，所以 `runs/` 在 `harness\runs\bench22\`；
-   而自然榜的 `summarize` 读的是 `harness\runs\bench22\natural\spend-ledger.jsonl` —— 桩网关要显式 `--ledger` 指对，
-   并且跑完 `summarize` 前把账本复制一份到 `natural\` 下。
-6. **官方仓的 3 个文件是 CRLF**（`histories/M01.meta.json`、`M02.meta.json`、`sealed-commitment.json`），
-   `.gitattributes` 的 `* text=auto eol=lf` 检出后会改行尾 → B7 sha 必红。`tools/restore_eol.py` 只在**字节层面**
-   还原这三个文件的行尾，`--check` 可以先看不动手。
-7. **默认 python 没 numpy**（见 §1），别用 `python` 直接跑。
-8. **控制台是 GBK**：中文输出会花屏或抛 `UnicodeEncodeError`。把结果写进文件再用读文件的方式看，别在控制台里 `print` 大段中文。
+1. **PowerShell 不支持 heredoc**（`python - <<EOF` 报"缺少文件规范"）→ 把脚本写成 `.py` 文件再跑。
+2. **`Start-Process` 在这台机器上会炸**：`已添加项。字典中的关键字:"NO_PROXY"` → 用
+   `run_in_background` 或另开窗口起桩网关，别用 `Start-Process`。
+3. **手写 JSON 变体文件极易写错**（一个多余 `"` 就整份作废）→ 用 py 脚本 `json.dump` 生成
+   （`_scratch/mkvariants.py` 就是这么来的）。
+4. **`[IO.File]::ReadAllText` 用进程 CWD，不是 PS 的 `cd`** → 一律用绝对路径。
+5. **PS 5.1 没有 `utf8NoBOM`**（`Out-File -Encoding utf8NoBOM` 报参数校验失败）→ 用
+   `[Text.UTF8Encoding]::new($false)`，或者用编辑器/工具直接写 UTF-8。仓里现在 0 个 BOM。
+6. **控制台是 GBK**：中文 `print` 会花屏或抛 `UnicodeEncodeError`。**写进文件再用读文件的方式看**。
+7. **`bench22.release.load_histories()` 返回的是英文字段**（`turn/time/user/assistant/day/session`），
+   不是历史文件里的中文键。写诊断脚本时用 `t["time"]`，`t["逻辑时间"]` 会 KeyError。
+8. **官方 harness 的 `ROOT` 是 `benchmark-2.2/harness/`**，所以 `runs/` 在 `harness\runs\bench22\`；
+   自然榜 `summarize` 读 `harness\runs\bench22\natural\spend-ledger.jsonl`，桩网关要 `--ledger` 指对，
+   跑完 `summarize` 前把账本复制一份到 `natural\` 下。
+9. **官方仓 3 个文件是 CRLF**（`histories/M01.meta.json`、`M02.meta.json`、`sealed-commitment.json`），
+   `.gitattributes` 的 `* text=auto eol=lf` 检出后会改行尾 → B7 sha 必红。`tools/restore_eol.py` 只改
+   **字节层面**的行尾，`--check` 可以先看不动手。
+10. **默认 python 没 numpy**（见 §1），别用 `python` 直接跑。
+11. **`A_px` 的旧版本（v0.9 的 `fact_cov`）是坏的**：它拿 `#nu-八斤半-斤` 这种规范记号去原文里做子串匹配，
+    永远不命中。现在的 `ab_proxy.py` 是两边都 tokenize 后比集合。**新旧数字不能横比。**
 
 ---
 
 ## 10. 交接规矩（给下一个人）
 
-* 每次改完：跑 §6 的 ①②③，把 **M01/M02/自然榜三行数字**记进 `docs/RESULTS.md`（连同"这次改了什么"），
-  然后 `git commit` + `git tag`（版本号递增）。**没有数字的改动一律不算完成。**
-* **任何"我觉得更好"的改动，先看它有没有让 `reach` 和 `fact_cov` 同时变好**；只涨一个的要写清为什么还是留。
+* 每次改完：跑 §6 的 ①②③④，把 **M01/M02/自然榜三行数字**记进 `docs/RESULTS.md`（连同"这次改了什么"）。
+* **任何"我觉得更好"的改动，先看 `A_px` 与 `reach` 有没有同时变好**；只涨一个的要写清为什么还是留。
 * 仓里不许出现任何 M01/M02 的人名/事实/题号（`docs/AUDIT.md` 有 grep 命令）。
-* 别人（用户）手里还有一次官方 dev 试跑额度，且明确说过"等训练到上限再做"——**不要自己先去花**。
+* 别人（用户）手里还有一次官方 dev 试跑额度 —— **不要自己先去花**。
+* 本项目规矩：**没有 YG 明确要求就不要 commit / tag**。改完把待提交状态写在这里（见 §5）。

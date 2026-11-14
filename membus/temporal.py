@@ -72,11 +72,31 @@ RESOLVED_CUES = ("已经", "结果出来", "公布了", "搞定了", "办完了"
 EVENT_STRONG = ("考", "面试", "体检", "复查", "复诊", "生日", "纪念日", "截止", "开庭", "报到", "入职",
                 "搬家", "开会", "领证", "交表", "答辩", "约好")
 EVENT_WEAK = ("交", "取", "请", "约", "付", "还钱", "存", "送", "买", "办", "续", "报")
+# the companion's own promise ("到时候叫你" / "我记着") — the X8 family: she promised, the day came.
+PROMISE_CUES = ("答应你", "答应过", "我记着", "我记得", "到时候", "叫你", "喊你", "提醒你", "帮你留意",
+                "给你带", "给你买", "下次给", "说好了", "我记住", "一定", "保证", "回头")
 COMMIT_CUES = ("说好", "约好", "约了", "约定", "答应", "决定", "打算", "计划", "定好", "定下", "自己去",
                "我去", "要去", "得去", "要交", "别忘了", "别忘", "必须")
 SELF_CUES = ("我自己", "自己去", "自己跑", "自己去看", "我得", "我要去")
 PLAN_VERBS = ("去", "看", "办", "取", "交", "问", "买", "试", "查", "见", "送", "跑")
 HEDGE_CUES = ("再说", "看情况", "不知道", "要不", "可能", "也许", "问问", "考虑", "不一定", "好像", "忘了")
+
+# ---- temporal_state_v2: explicit event-state updates (every use is gated by the switch) --------
+# Deliberately narrow.  Only an explicit, NON-hedged statement closes an event, and only a shared
+# person/object *phrase* (not a shared word) decides which event it closes: "取消了" alone must not
+# close somebody else's appointment.
+EV2_CLOSE = re.compile(r"(?:取消(?:了|掉)?|作废(?:了)?|不去了|不办了|不做了|完成了|做完了|办完了|"
+                       r"结束了|交完了|取到了|拿到了|还清了|还上了|改期了|推迟了|延期了|"
+                       r"已(?:经)?(?:完成|做完|办完|交完|还清))")
+EV2_MOVE = re.compile(r"(?:改期到|推迟到|延后到|提前到|改到|改在|换成)")
+EV2_UNCERTAIN = re.compile(r"[?？]|如果|假如|要是|万一|可能|也许|打算|准备|考虑|建议|要不|希望|"
+                           r"想要|想取消|想改|能不能|是否|不要|别取消|别改|还没|没有|并未|尚未|"
+                           r"不取消|没取消|不改|没改|会不会|要不要")
+EV2_SCAFFOLD = re.compile(r"凌晨|早上|上午|中午|下午|晚上|已(?:经)?|重新|原定|本来|之前|现在|"
+                          r"预约|约好|约了|约定|约在|定好|定下|安排|计划|打算|准备|说好|决定|"
+                          r"改期到|推迟到|延后到|提前到|改到|改成|改在|换成|改期|推迟|延期|"
+                          r"取消|作废|不去了|不办了|完成|做完|办完|结束|交完|取到|拿到|还清|还上|"
+                          r"[的了从去到]|[\s，,。！!；;：:]")
 
 # solar-fixed and lunar-recurring festivals.  A festival's Gregorian date moves every year, so it is
 # resolved from the lunar table instead of a hard-coded month/day (春节 2026 = 02-17, 2027 = 02-06).
@@ -122,6 +142,7 @@ class Anchor:
     weight: float = 1.0
     resolved: bool = False
     tokens: tuple = ()
+    event_topic: str = ""        # temporal_state_v2: person/object phrase for one-off event updates
 
     def label(self):
         if self.target is None:
@@ -137,9 +158,47 @@ class DueHit:
     note: str = ""
 
 
+def _event_topic(sentence, when):
+    """The person/object phrase of a one-off event: the sentence with dates, clock and scaffolding.
+
+    "周六的体检改到下周了" -> "体检".  Only used to decide WHICH earlier anchor an explicit state
+    update closes (mechanism 3).  It never becomes part of the memory text.
+    """
+    text = sentence or ""
+    phrases = {p for p, _t, _l, _r in date_refs(text, when) if not p.startswith("__rule__:")}
+    for phrase in sorted(phrases, key=len, reverse=True):
+        text = text.replace(phrase, "")
+    text = zh.RE_CLOCK.sub("", text)
+    return EV2_SCAFFOLD.sub("", text)
+
+
+def _topic_core(topic):
+    """The comparable core of an event topic: no scaffolding, no leading deictic/pronoun filler.
+
+    "那个复查" -> "复查", and "医院复查" keeps "医院复查", so the update can match the anchor by
+    suffix without matching on a two-character coincidence.
+    """
+    t = EV2_SCAFFOLD.sub("", topic or "").strip()
+    t = re.sub(r"^(?:那个|这个|那件|这件|那条|这条|那|这|还有|然后|另外|对了|说起来|我|你)", "", t)
+    return t.strip("，,。！!？? 　")
+
+
+def _topic_match(anchor_topic, update_topic):
+    """Does an explicit state update talk about the same event as this anchor?
+
+    Suffix containment on the cores, with a two-character floor.  "医院复查" is closed by "复查";
+    "复查" is not closed by "体检" — which is the whole point, because closing the wrong event is
+    worse than missing a closure (a missed closure leaves the old reminder, a wrong one deletes a
+    real one).
+    """
+    ac, uc = _topic_core(anchor_topic), _topic_core(update_topic)
+    if len(ac) < 2 or len(uc) < 2:
+        return False
+    return ac == uc or ac.endswith(uc)
+
+
 def _cn_int(s):
-    if s is None:
-        return None
+    if s is None:        return None
     if str(s).isdigit():
         return int(s)
     return NUM_CN.get(str(s)) or zh.chinese_numeral_to_int(str(s))
@@ -192,17 +251,23 @@ def _lunar_month_day(month_name, day_s):
     return month, day
 
 
-def date_refs(sentence, base):
+def date_refs(sentence, base, place_guard=False, place_suffix=""):
     """Every date expression in one sentence, resolved against `base`.
 
     Returns [(phrase, target_date|None, lunar_md|None, recurring_bool)]; a recurring rule is
     encoded as phrase == "__rule__:<weekday>:<(h0, h1)>".
+
+    `place_guard` (temporal_state_v2 only): a number followed by 号 that is really a place index
+    ("三号窗口", "三号柜台", "三号线的") is NOT a day of the month.  With the guard off this function
+    behaves exactly as it did before the switch existed.
     """
     out = []
     s = zh.normalize(sentence)
     if not s:
         return out
     bd = base.date()
+    if place_guard and place_suffix:
+        place_re = re.compile(r"\s*(?:%s)" % place_suffix)
 
     for m in RE_REL_DAY.finditer(s):
         w = m.group(1)
@@ -236,6 +301,9 @@ def date_refs(sentence, base):
             continue
 
     for m in RE_MONTH_DAY.finditer(s):
+        if place_guard and place_suffix and m.group(0).rstrip().endswith("号"):
+            if place_re.match(s[m.end():]):
+                continue                    # "三号窗口" is a place index, not the 3rd of the month
         day = _cn_int(m.group(2))
         if not day or not (1 <= day <= 31):
             continue
@@ -319,6 +387,7 @@ class TemporalAnchorIndex:
         self.rules = []
         self.worries = []
         self.stops = []
+        self.event_updates = []       # temporal_state_v2: (turn idx, topic, update date, old date)
         self._scan_pos = 0
 
     # ------------------------------------------------------------------ ingest
@@ -341,9 +410,39 @@ class TemporalAnchorIndex:
         birthday = any(c in user for c in BIRTHDAY_CUES)
         deadline = any(c in user for c in DEADLINE_CUES)
         made = 0
+        v2 = bool(getattr(self.cfg, "temporal_state_v2", False))
+        suffix = getattr(self.cfg, "tsv2_place_suffix", "")
 
-        for sent in sents:
-            for phrase, target, lunar_md, recurring in date_refs(sent, when):
+        # temporal_state_v2: a state update affects only its own clause, so "体检取消了，明天看牙"
+        # must be cut apart before any date is indexed.
+        if v2:
+            work = []
+            for sent in sents:
+                if not EV2_UNCERTAIN.search(sent) and (EV2_MOVE.search(sent) or EV2_CLOSE.search(sent)):
+                    work.extend(p for p in re.split(r"(?<=[,，])", sent) if p.strip())
+                else:
+                    work.append(sent)
+        else:
+            work = sents
+
+        for sent in work:
+            date_text = sent
+            if v2:
+                move = EV2_MOVE.search(sent)
+                close = EV2_CLOSE.search(sent)
+                upd = move or close
+                if upd and not EV2_UNCERTAIN.search(sent):
+                    topic = _event_topic(sent, when)
+                    if len(topic.strip("我")) >= 2:
+                        prefix = sent[: upd.start()]
+                        old = [t for ph, t, _l, _r in date_refs(prefix, when)
+                               if RE_ABS_MONTH_DAY.fullmatch(ph.strip()) and t is not None]
+                        self.event_updates.append((idx, topic, when.date(), old[0] if old else None))
+                        # a reschedule states both dates but only the new one is due; a
+                        # cancel/complete creates no reminder at all
+                        date_text = sent[upd.end():] if move else ""
+            for phrase, target, lunar_md, recurring in date_refs(date_text, when,
+                                                                 place_guard=v2, place_suffix=suffix):
                 if phrase.startswith("__rule__:"):
                     _, wd_s, hr_s = phrase.split(":", 2)
                     wd = None if wd_s == "None" else int(wd_s)
@@ -374,7 +473,8 @@ class TemporalAnchorIndex:
                 self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind=kind, target=target,
                                     solar=solar, phrase=phrase, sentence=sent,
                                     weight=1.7 if kind in ("deadline", "birthday") else 1.0,
-                                    tokens=tuple(zh.content_tokens(sent))))
+                                    tokens=tuple(zh.content_tokens(sent)),
+                                    event_topic=_event_topic(sent, when) if v2 else ""))
                 made += 1
 
         # a recurring "every week ..." mention with no resolvable date of its own
@@ -389,6 +489,21 @@ class TemporalAnchorIndex:
                                         rule=(wd, (hours or (None, None))[0], (hours or (None, None))[1]),
                                         phrase=zh.clip(user, 50), sentence=sents[0] if sents else user,
                                         weight=1.6, tokens=tuple(zh.content_tokens(user))))
+
+        # the companion's own promise with a date ("明天早上叫你" / "到时候提醒你") — the X8 family.
+        # Only the *assistant* line is scanned: a promise the user made is already covered above.
+        assist = zh.normalize(turn.get("assistant") or "")
+        if assist and any(c in assist for c in PROMISE_CUES):
+            for sent in zh.split_sentences(assist, max_len=120):
+                if not any(c in sent for c in PROMISE_CUES):
+                    continue
+                for phrase, target, lunar_md, recurring in date_refs(sent, when):
+                    if recurring or target is None or phrase.startswith("__rule__:"):
+                        continue
+                    self._record(Anchor(idx=idx, turn=turn.get("turn"), when=when, kind="promise",
+                                        target=target, phrase=phrase, sentence=sent, weight=1.9,
+                                        tokens=tuple(zh.content_tokens(sent)),
+                                        event_topic=_event_topic(sent, when) if v2 else ""))
 
         if zh.is_negative(user) and not any(c in user for c in RESOLVED_CUES):
             sent = sents[0] if sents else user[:80]
@@ -409,7 +524,31 @@ class TemporalAnchorIndex:
         self.worries = [a for a in self.worries if a.idx < token]
         self.stops = [a for a in self.stops if a.idx < token]
         self.by_idx = {k: [a for a in v if a.idx < token] for k, v in self.by_idx.items() if k < token}
+        self.event_updates = [u for u in self.event_updates if u[0] < token]
         self._scan_pos = min(self._scan_pos, token)
+
+    # ------------------------------------------------------------------ query
+    def _closed_due(self, upto):
+        """temporal_state_v2: which earlier due anchors an explicit state update has closed.
+
+        A cancel/complete closes the anchor whose event topic ends with the update's topic and whose
+        target is not in the past relative to the update; a reschedule additionally requires the
+        anchor's date to be the one the sentence names as old.  When several anchors match the same
+        statement, that is one event, not several -- so it is only closed when the matches agree on
+        (topic, date).
+        """
+        closed = set()
+        for idx, topic, when, old_target in self.event_updates:
+            if idx >= upto:
+                continue
+            matches = [a for a in self.anchors
+                       if a.kind in ("due", "deadline", "promise") and a.idx < idx
+                       and id(a) not in closed and a.target is not None and a.target >= when
+                       and _topic_match(a.event_topic, topic)
+                       and (old_target is None or a.target == old_target)]
+            if len({((a.event_topic or "").removeprefix("我"), a.target) for a in matches}) == 1:
+                closed.update(id(a) for a in matches)
+        return closed
 
     # ------------------------------------------------------------------ query
     def resolve_worries(self, turns, upto):
@@ -429,21 +568,30 @@ class TemporalAnchorIndex:
                         w.resolved = True
         self._scan_pos = min(upto, len(turns))
 
-    def query(self, now_dt, turns, upto, cfg=None, qtype=None, question=""):
+    def query(self, now_dt, turns, upto, cfg=None, qtype=None, question="", updates_upto=None):
         """Due reminders / active rules / recent worries for `now_dt`.
 
         `upto` must be the real cutoff (not the natural board's probe tail): a tail turn speaks
         "today", and treating that as a due reminder turns every greeting into a memory dump.
+
+        `updates_upto` (temporal_state_v2): how far state updates are read.  The natural board's
+        visible tail may CLOSE an event ("那个取消了") without being allowed to OPEN one, so this can
+        be larger than `upto`.
         """
         cfg = cfg or self.cfg
         if now_dt is None:
             return {"due": [], "rules": [], "worries": []}
         today = now_dt.date()
         self.resolve_worries(turns, upto)
+        closed = set()
+        if getattr(cfg, "temporal_state_v2", False):
+            closed = self._closed_due(upto if updates_upto is None else updates_upto)
 
         cands = []
         for a in self.anchors:
-            if a.kind not in ("due", "deadline", "birthday", "date") or a.idx >= upto:
+            if a.kind not in ("due", "deadline", "birthday", "date", "promise") or a.idx >= upto:
+                continue
+            if id(a) in closed:
                 continue
             target = a.target
             if a.kind == "birthday" and a.lunar:
@@ -457,7 +605,7 @@ class TemporalAnchorIndex:
             rel = days_between(today, target)
             if not (-cfg.due_back_days <= rel <= cfg.due_fwd_days):
                 continue
-            score = 2.2 if a.kind in ("deadline", "birthday") else 1.0
+            score = 2.2 if a.kind in ("deadline", "birthday") else (1.8 if a.kind == "promise" else 1.0)
             sent = a.sentence or ""
             if any(w in sent for w in EVENT_STRONG):
                 score += 1.2

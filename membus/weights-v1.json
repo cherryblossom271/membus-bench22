@@ -1,0 +1,55 @@
+{
+ "feature_version": 1,
+ "trained_on": "benchmark-2.2 dev split (public)",
+ "labels": "answer-key anchors[].last_turn + evidence_turns",
+ "l2": 1.0,
+ "cv": [
+  {
+   "persona": "M01",
+   "hand": {
+    "top10": 23.7,
+    "top20": 31.2,
+    "top30": 37.4,
+    "top40": 40.3
+   },
+   "fitted": {
+    "top10": 38.4,
+    "top20": 45.1,
+    "top30": 48.9,
+    "top40": 52.0
+   }
+  },
+  {
+   "persona": "M02",
+   "hand": {
+    "top10": 14.3,
+    "top20": 20.2,
+    "top30": 23.5,
+    "top40": 27.0
+   },
+   "fitted": {
+    "top10": 22.2,
+    "top20": 28.8,
+    "top30": 32.1,
+    "top40": 36.0
+   }
+  }
+ ],
+ "weights": {
+  "bm25": 0.161956,
+  "cos": 0.0,
+  "rrf": 2.678983,
+  "rare": -0.675359,
+  "entity": -2.855624,
+  "date": 0.204857,
+  "num": 0.11079,
+  "qcov": 0.063454,
+  "recency": 0.323725,
+  "lage": -1.610843,
+  "change": 0.012797,
+  "chunk": -0.080345,
+  "len": -0.996367,
+  "dfmin": -0.388394,
+  "nameov": 0.127643
+ }
+}

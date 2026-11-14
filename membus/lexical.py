@@ -22,6 +22,7 @@ class LexicalIndex:
         self.cfg = cfg
         self.dl = []                                    # document lengths
         self.docs = []                                  # token Counter per document
+        self.toks = []                                  # the same keys as a frozenset (rerank feature cache)
         self.keys = []                                  # (turn_idx, chunk_no)
         self.post = collections.defaultdict(list)       # token -> [(doc, tf)]
         self.total = 0
@@ -36,6 +37,7 @@ class LexicalIndex:
         self.dl.append(len(toks))
         self.total += len(toks)
         self.docs.append(cnt)
+        self.toks.append(frozenset(cnt))
         self.keys.append(key)
         for w, tf in cnt.items():
             self.post[w].append((doc, tf))
@@ -58,7 +60,7 @@ class LexicalIndex:
                 if not lst:
                     del self.post[w]
             self.total -= self.dl[i]
-        del self.dl[keep:], self.docs[keep:], self.keys[keep:]
+        del self.dl[keep:], self.docs[keep:], self.keys[keep:], self.toks[keep:]
 
     # ------------------------------------------------------------------ read
     def df(self, token):

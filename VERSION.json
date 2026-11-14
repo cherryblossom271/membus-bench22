@@ -1,0 +1,59 @@
+{
+  "system_name": "membus-bench22",
+  "version": "bench22-final-r1",
+  "git_tag": "bench22-final-r1",
+  "git_commit": "PENDING",
+  "build_time": "PENDING",
+  "target_benchmark": "chat-memory-benchmark / benchmark-2.2",
+  "license": "MIT",
+  "language": "Python 3.10+",
+  "dependencies": {
+    "runtime": ["python>=3.10", "numpy (any recent 1.x/2.x)"],
+    "no_other_packages": true,
+    "no_compiled_extensions": true
+  },
+  "model_declaration": {
+    "chat": ["deepseek-v4.1-flash (provided by the evaluator as the answer/judge model; NOT called by this system)"],
+    "embedding": [],
+    "rerank": [],
+    "local_models": [],
+    "system_side_calls_per_question": 0
+  },
+  "final_config_env": {
+    "MEMBUS_TEMPORAL_STATE_V2": "1",
+    "MEMBUS_BUDGET_MIN": "3100",
+    "MEMBUS_EMBED_MODE": "local",
+    "MEMBUS_EMBED_QUIZ": "0",
+    "MEMBUS_USE_VECTOR": "0",
+    "MEMBUS_EVIDENCE_PACKING_ENABLED": "0",
+    "MEMBUS_FACT_MEMORY_V2": "0",
+    "MEMBUS_EVENT_NARRATIVE_V2": "0",
+    "MEMBUS_LONG_RENDER_V2": "0",
+    "MEMBUS_SEMANTIC_RECALL": "0",
+    "MEMBUS_SEMANTIC_NATURAL": "0",
+    "MEMBUS_ENTITY_LINK": "0",
+    "MEMBUS_ATTR_TRIPLE": "0",
+    "MEMBUS_RECALL2": "0",
+    "MEMBUS_DENSE_RENDER2": "0",
+    "MEMBUS_EVENT_FOCUS": "0",
+    "MEMBUS_IMPLICIT_EVENT": "0"
+  },
+  "local_estimate_full_dev_split": {
+    "note": "LOCAL estimate on the public dev split judged by deepseek-flash through api.deepseek.com. NOT an official gateway run, NOT a sealed-set score.",
+    "M01_A": 41.88,
+    "M01_C_cny": 1.167,
+    "M01_S": 42.89,
+    "M02_A": 42.94,
+    "M02_C_cny": 2.421,
+    "M02_S": 46.80,
+    "NAT_A": 57.95,
+    "NAT_C_cny": 0.351,
+    "NAT_S": 63.95,
+    "composite_S": 54.40,
+    "fabrication_rate_pct": 2.0,
+    "fabrication_wilson_upper_pct": 5.71,
+    "restraint_rate_pct": 92.54,
+    "leak_flags": 0,
+    "judge_format_failures": 0
+  }
+}
