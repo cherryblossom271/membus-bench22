@@ -4,7 +4,7 @@
 它只实现官方适配器（`ingest` / `retrieve` / `mark` / `rewind` / `begin_tail`），不改评测仓一行代码，
 只用 **Python 标准库 + numpy**，干净检出即可跑。
 
-**冻结版本：`bench22-final-r1`**（配置、成绩、合规与提交步骤见下方四份文档）
+**本次提交 `bench22-final-r2`** 使用已测的 `bench22-competition-candidate` 源码和配置，基于 `bench22-final-r1`。自然榜在明确请求续作时找回已有设定。问答榜通过 `MEMBUS_LENDING_SUMMARY=1` 启用出借本金明细。使用本目录作为模块搜索路径，并按 `VERSION.json` 的 `final_config_env` 设置环境。下方历史成绩和提交说明对应基线 r1。
 
 | 文档 | 内容 |
 |---|---|
@@ -13,7 +13,7 @@
 | [COMPLIANCE.md](COMPLIANCE.md) | 赛制合规审计（15 项逐条 + 证据） |
 | [VERSION.json](VERSION.json) | 版本、commit、tag、依赖、最终配置、本地全量估计 |
 
-## 最终配置与本地全量估计
+## 基线 r1 的配置与历史本地估计
 
 ```
 MEMBUS_TEMPORAL_STATE_V2=1     MEMBUS_BUDGET_MIN=3100     MEMBUS_EMBED_MODE=local

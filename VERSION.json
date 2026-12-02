@@ -1,9 +1,10 @@
 {
   "system_name": "membus-bench22",
-  "version": "bench22-final-r1",
-  "git_tag": "bench22-final-r1",
-  "git_commit": "recorded in checksums/BUILD.json (written after the freeze commit; a file cannot contain the hash of the commit that adds it)",
-  "build_time": "2026-11-14T19:50+08:00",
+  "version": "bench22-competition-candidate",
+  "base_tag": "bench22-final-r1",
+  "base_commit": "da703ba6117c",
+  "git_tag": null,
+  "git_commit": null,
   "target_benchmark": "chat-memory-benchmark / benchmark-2.2",
   "license": "MIT",
   "language": "Python 3.10+",
@@ -20,6 +21,7 @@
     "system_side_calls_per_question": 0
   },
   "final_config_env": {
+    "MEMBUS_LENDING_SUMMARY": "1",
     "MEMBUS_TEMPORAL_STATE_V2": "1",
     "MEMBUS_BUDGET_MIN": "3100",
     "MEMBUS_EMBED_MODE": "local",
@@ -38,7 +40,7 @@
     "MEMBUS_EVENT_FOCUS": "0",
     "MEMBUS_IMPLICIT_EVENT": "0"
   },
-  "local_estimate_full_dev_split": {
+  "base_r1_local_estimate_full_dev_split": {
     "note": "LOCAL estimate on the public dev split judged by deepseek-flash through api.deepseek.com. NOT an official gateway run, NOT a sealed-set score.",
     "M01_A": 41.88,
     "M01_C_cny": 1.167,

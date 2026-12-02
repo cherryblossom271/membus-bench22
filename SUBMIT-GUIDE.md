@@ -1,3 +1,5 @@
+> **r1 历史交接材料（2026-11-14）。** 本次提交使用 `bench22-final-r2` 与 `VERSION.json` 的 `final_config_env`。主办方在 2026-12-02 取消了押金和官方开发集试跑，当前申报以官方 RULES.md 为准。
+
 # 提交指南（SUBMIT-GUIDE）· benchmark 2.2 / `membus-bench22`
 
 > 面向操作者。每一步都注明**官方依据**或标「待官方确认」。
@@ -15,7 +17,7 @@
 | 3 | 冻结的 **commit / tag** | RULES §冻结 |
 | 4 | **模型清单**（写模型名即可） | issue `models` |
 | 5 | GitHub 账号（联系方式） | issue `contact` |
-| 6 | ¥50 押金（每次运行） | RULES §费用 |
+| 6 | 每次运行费用上限 ¥50，主办方承担测试费用 | RULES §费用 |
 
 ## 2. 在哪注册 / 申报
 
@@ -33,7 +35,7 @@
 | `name` | `membus-bench22` |
 | `repo` | 你的公开仓库 URL |
 | `license` | `MIT` |
-| `commit` | `bench22-final-r1`（或 `checksums/BUILD.json` 里的 commit sha） |
+| `commit` | `bench22-final-r1`（r1 历史记录） |
 | `models` | 见 §4 |
 | `contact` | 你的 GitHub 账号 |
 | `confirm` ×4 | 全勾（第 4 项由 `COMPLIANCE.md` 验证） |
