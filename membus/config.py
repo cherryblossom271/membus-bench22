@@ -27,6 +27,7 @@ def _env_float(name, default):
 
 @dataclass
 class Config:
+    lending_summary: bool = False  # Show user-backed loan principals for explicit total/count questions.
     # ---------------------------------------------------------------- index shape
     chunk_chars: int = 280        # a turn longer than this is also split into sub-turn chunks
     chunk_target: int = 180       # target length of one sub-turn chunk (sentence aligned)

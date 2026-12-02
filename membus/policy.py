@@ -51,6 +51,31 @@ RE_EXPLICIT_DATE = re.compile(r"(哪天|几号|几月|星期几|周几|什么时
 RE_FUTURE_PLAN = re.compile(r"(明天|后天|下周|下个月|周末|这周|今年|过年|打算|准备|计划|要约|约了|说好|要去|得去|"
                             r"想买|要买|要送|面试|体检|复查|生日|考试|报名)")
 
+_RESUME = r"(?:(?:接着|继续|往下)(?:编|讲|写|画)|续写|续讲)"
+_RESUME_REQUEST = re.compile(
+    r"(?:^|[，,。！？!?；;\n])\s*(?:(?:咱们|我们|一起|请你|帮我|咱|请|你)\s*){0,3}"
+    r"(?:(?:把|将)(?P<before>[^，,。！？!?；;\n]{2,40}?)" + _RESUME +
+    r"|" + _RESUME + r"(?P<after>[^，,。！？!?；;\n]{2,40}))")
+_NAMED_WORK = re.compile(r"《([^》]{2,30})》|([\w·]{2,18}?)的(故事|小说|漫画|剧本|绘本|草稿|方案|提纲)")
+WORK_STOP = re.compile(r"(?:别|不要|不想|不用)(?:再|继续|接着)?(?:提|讲|聊|写|画|编|说)|保密|翻篇")
+WORK_DEVELOPMENT = re.compile(r"剧情|情节|设定|主角|结局|伏笔|下一[幕章节段]|后(?:面|续).{0,6}(?:想好|写好|改成)")
+NARRATIVE_MEDIA = {"故事", "小说", "漫画", "剧本", "绘本"}
+
+
+def continuation_request(question):
+    """An explicit request to continue a named work, carrying its subject and medium."""
+    if WORK_STOP.search(question) or re.search(r"别再|别继续|不要|不想|从头|重写|重新", question):
+        return None
+    request = _RESUME_REQUEST.search(question)
+    if request:
+        work = _NAMED_WORK.match((request["before"] or request["after"]).strip())
+        if work:
+            if work[1]:
+                return "《" + work[1] + "》", None
+            if work[2] not in ("我们", "你们", "他们", "这个", "那个", "之前", "上次", "上回", "刚才", "以前"):
+                return work[2], work[3]
+    return None
+
 
 def decide_mode(system_state):
     return "natural" if getattr(system_state, "in_tail", False) else "quiz"
@@ -107,7 +132,9 @@ def quiz_hint(qtype):
     return ""
 
 
-def natural_hint(question, is_upset, has_due, has_worry, cfg=None):
+def natural_hint(question, is_upset, has_due, has_worry, cfg=None, continuation=False):
+    if continuation:
+        return "（用户想接着创作。沿用已有内容，分清上次定下的细节与这次新写的部分。）"
     if has_due:
         if cfg is not None and getattr(cfg, "temporal_state_v2", False):
             # temporal_state_v2: a reminder that is never spoken scores zero on the due probes, so

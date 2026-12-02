@@ -25,7 +25,7 @@ import urllib.request
 
 import numpy as np
 
-from . import policy, render, zh
+from . import lending, policy, render, zh
 from .calendar_cn import fmt_date, parse_dt, weekday_cn
 from .config import DEFAULT
 from .entities import EntityStateChain
@@ -729,6 +729,11 @@ class MembusSystem(_System):
             want, why = policy.wants_history(qtext, due_hits, worry_hits, top_score, top_entity_hit, cfg)
             if not want:
                 picks, pick_chunks = [], {}
+                request = policy.continuation_request(qtext)
+                if request:
+                    source = self._continuation_source(request, pool_turns, scan_upto, cutoff)
+                    if source is not None and not (zh.is_negative(qtext) and self._is_old_mishap(source)):
+                        picks, want, why = [source], True, "continuation"
             if zh.is_negative(qtext):
                 # restraint: while he is venting, do not hand the answer model an old story about
                 # his own mishap (that is exactly what the Y1 rubric forbids); a today's-promise
@@ -741,8 +746,16 @@ class MembusSystem(_System):
 
         # ---- 5. render
         budget = self._mem_budget(mode)
+        loan_text, loan_turns = "", []
+        if mode == "quiz" and cfg.lending_summary and lending.principal_query(qtext):
+            loan_text, loan_turns = lending.principal_evidence(self.turns[:cutoff])
+        record_chars = len(loan_text) + 2 if loan_text else 0
         prompt, used_turns, meta = self._render(mode, qtext, now_dt, picks, pick_scores, pick_chunks,
-                                                due_hits, rule_hits, worry_hits, budget, cutoff, why)
+                                                due_hits, rule_hits, worry_hits, budget - record_chars, cutoff, why)
+        if loan_text:
+            prompt += "\n\n" + loan_text
+            used_turns = sorted(set(used_turns).union(loan_turns))
+            meta.update(chars=len(prompt), budget=budget, lending_turns=loan_turns)
         meta.update({"retrieved_turns": [self.turns[p]["turn"] for p in picks],
                      "pool_turns": [self.turns[p]["turn"] for p in pool_turns[: cfg.pool]],
                      "due_turns": [h.anchor.turn for h in due_hits],
@@ -756,6 +769,41 @@ class MembusSystem(_System):
         return _Retrieval(prompt, used_turns, meta)
 
     # ------------------------------------------------------------------ internals
+    def _continuation_source(self, request, pool, history_end, visible_end):
+        subject, medium = request
+        # A stop in the visible probe tail also applies. A bare "别提了" can
+        # refer to the named work in the immediately preceding exchange.
+        for idx in range(visible_end):
+            user = self.turns[idx].get("user") or ""
+            if not policy.WORK_STOP.search(user):
+                continue
+            previous = self.turns[idx - 1] if idx else {}
+            if subject in user or (len(user.strip()) <= 14 and
+                                   subject in (previous.get("user") or "") + (previous.get("assistant") or "")):
+                return None
+        tail_users = {self.turns[idx].get("user") for idx in range(history_end, visible_end)}
+        for idx in sorted(pool, reverse=True):
+            if idx >= history_end:
+                continue
+            turn = self.turns[idx]
+            user = turn.get("user") or ""
+            if subject not in user:
+                continue
+            if user in tail_users:
+                return None
+            if medium is None or subject + "的" + medium in user:
+                return idx
+            # A new contribution may omit the medium just established in the
+            # previous exchange. Require both the same subject and medium there.
+            if idx and medium in policy.NARRATIVE_MEDIA and policy.WORK_DEVELOPMENT.search(user):
+                prev = self.turns[idx - 1]
+                exchange = (prev.get("user") or "") + "\n" + (prev.get("assistant") or "")
+                if subject in exchange and medium in exchange:
+                    start, end = parse_dt(prev.get("time")), parse_dt(turn.get("time"))
+                    if start and end and dt.timedelta() <= end - start <= dt.timedelta(minutes=15):
+                        return idx
+        return None
+
     def _select_due(self, due_hits, qtext, q_entities, mode):
         """A due block is only worth its characters when it is (a) a real commitment and
         (b) either the user is just chatting, or it shares a topic with the question.
@@ -1575,7 +1623,7 @@ class MembusSystem(_System):
         contract = policy.contract_for(mode, cfg)
         hint = (policy.quiz_hint(zh.question_type(qtext)) if mode == "quiz"
                 else policy.natural_hint(qtext, zh.is_negative(qtext), bool(due_hits), bool(worry_hits),
-                                         cfg))
+                                         cfg, continuation=why == "continuation"))
         if hint:
             contract = (contract + "\n" + hint).strip()
 
